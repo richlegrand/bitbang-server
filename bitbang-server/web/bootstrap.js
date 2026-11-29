@@ -11,7 +11,8 @@
  *   - frames the connection frame, and answers it -- only it, by source and
  *     origin -- with proofs for its connections (prove), the PIN, and in-place
  *     navigation;
- *   - shows the address bar, title and icon the content frame reports;
+ *   - shows the address bar, title, icon and background the content frame
+ *     reports;
  *   - runs pairing (a 6-digit path) and the entry page, which need no device
  *     origin.
  *
@@ -741,6 +742,7 @@ class DeviceTab {
             case 'prove': this.answerProve(msg); break;
             case 'title': this.onTitle(msg); break;
             case 'icon': this.onIcon(msg); break;
+            case 'background': this.onBackground(msg); break;
             case 'location': this.onLocation(msg); break;
             case 'pin_needed': this.onPINNeeded(msg); break;
             case 'pin_ok': this.onPINOK(); break;
@@ -822,6 +824,29 @@ class DeviceTab {
     onTitle(msg) {
         if (typeof msg.title !== 'string') return;
         document.title = msg.title.slice(0, 300);
+    }
+
+    // The device page's background, as the connection frame read it: put
+    // behind everything, so the edges a phone shows past this page's frame
+    // (beside the notch, the bounce past the end) match the page instead of
+    // being white. Only the root's, not the body's -- the connection UI is
+    // on the body, dark text on white -- and as the browser's theme color.
+    // A computed color, rgb() or rgba() of numbers, or '' for none; anything
+    // else is ignored, as it came from the device's page.
+    onBackground(msg) {
+        if (typeof msg.color !== 'string') return;
+        const color = /^rgba?\(\s*[\d.]+(\s*,\s*[\d.]+){2,3}\s*\)$/.test(msg.color) ? msg.color : '';
+        if (msg.color && !color) return;
+        document.documentElement.style.background = color;
+        if (this.frame) this.frame.style.background = color || '#fff';
+        let meta = document.querySelector('meta[name="theme-color"]');
+        if (!color) { meta?.remove(); return; }
+        if (!meta) {
+            meta = document.createElement('meta');
+            meta.name = 'theme-color';
+            document.head.appendChild(meta);
+        }
+        meta.content = color;
     }
 
     // A data: URL, made by the connection frame from the device's icon; this

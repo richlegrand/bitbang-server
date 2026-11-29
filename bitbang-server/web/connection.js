@@ -2257,6 +2257,7 @@ class ContentFrame {
         this.hooks.loaded(iframe);
 
         this.retitle(true);
+        this.rebackground();
         this.icons.loaded(iframe);
         // The page's title and icon are both in its head, and either can
         // change long after load: an SPA retitles on every route, and may
@@ -2270,6 +2271,7 @@ class ContentFrame {
             const doc = iframe.contentDocument;
             new MutationObserver(() => {
                 this.retitle(false);
+                this.rebackground();
                 this.icons.scan();
             }).observe(doc.head || doc.documentElement, {
                 childList: true, subtree: true, characterData: true,
@@ -2290,6 +2292,29 @@ class ContentFrame {
         try { title = this.el.contentDocument?.title || ''; } catch (e) {}
         title = title || this.hooks.name() || 'BitBang';
         if (always || title !== tabTitle.page) tabTitle.setPage(title);
+    }
+
+    // The page's background, for the frames around it: on a phone the edges
+    // beside the notch and the bounce past the page's end show bitba.ng's
+    // page, not the device's, and white beside a dark page stands out. The
+    // root's background, else the body's (which CSS puts on the canvas when
+    // the root has none); neither, '' -- the frames' own white. Sent only
+    // when it changes, as it is checked on every change to the head.
+    rebackground() {
+        let color = '';
+        try {
+            const doc = this.el.contentDocument;
+            const win = this.el.contentWindow;
+            for (const e of [doc.documentElement, doc.body]) {
+                const c = e ? win.getComputedStyle(e).backgroundColor : '';
+                if (c && c !== 'transparent' && !/^rgba\(.*,\s*0\)$/.test(c)) { color = c; break; }
+            }
+        } catch (e) { return; }
+        if (color === this.background) return;
+        this.background = color;
+        this.el.style.background = color || '#fff';
+        document.documentElement.style.background = color;
+        toTop({ type: 'background', color });
     }
 
     // Tell bitba.ng's page where the frame is, so the address bar follows it
