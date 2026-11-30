@@ -156,7 +156,7 @@ func TestEveryRuntimeAssetMovesTheStamp(t *testing.T) {
 func TestFaviconDoesNotMoveTheStamp(t *testing.T) {
 	dir := stampDir(t)
 	before := buildStamp(dir, stampInputs)
-	if err := os.WriteFile(filepath.Join(dir, "favicon.png"), []byte("different"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "favicon.svg"), []byte("different"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if after := buildStamp(dir, stampInputs); after != before {
@@ -253,9 +253,6 @@ func TestInjectedScriptsAreServable(t *testing.T) {
 	}
 
 	for name := range allowedBitbangAssets {
-		if name == "favicon.ico" {
-			continue // served from favicon.png
-		}
 		if _, err := os.Stat(filepath.Join(web, name)); err != nil {
 			t.Errorf("allowedBitbangAssets has %s, but web/ does not: %v", name, err)
 		}

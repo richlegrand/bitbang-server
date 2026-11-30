@@ -55,9 +55,9 @@ var stampedAssets = map[string]bool{
 // leave the stamp still and every open tab holding stale code -- which
 // is the whole failure this exists to catch.
 //
-// favicon.png is left out deliberately. It is served cacheable, nothing
-// depends on its version, and reloading everyone's tab over an icon is
-// not a trade worth making.
+// The icons (iconAssets) are left out deliberately. They are served
+// cacheable, nothing depends on their version, and reloading everyone's
+// tab over an icon is not a trade worth making.
 var stampInputs = []string{
 	"bootstrap.html",
 	"bootstrap.js",
@@ -240,11 +240,24 @@ var allowedBitbangAssets = map[string]bool{
 	// too), loaded by bootstrap.html before bootstrap.js.
 	"runtime-common.js": true,
 	"ws-shim.js":        true,
-	"favicon.ico":       true, // handler internally maps this to favicon.png
+	// The icons, served cacheable (iconAssets).
+	"favicon.ico":          true,
+	"favicon.svg":          true,
+	"apple-touch-icon.png": true,
 	// Not bitbang.js, the panels, the renderers or the meta-pages: those are
 	// the device's, built with its firmware and served by it, so a page never
 	// runs code made for some other firmware (local_access.md, "Where the
 	// device's UI comes from"; moved 2026-11-23).
+}
+
+// iconAssets are bitba.ng's icons (from the BitBang logo kit), by content
+// type: the .ico for browsers that ask for /favicon.ico, the SVG that turns
+// white in a dark theme, and the opaque PNG iOS puts on a home screen.
+// Served cacheable, and no part of the stamp.
+var iconAssets = map[string]string{
+	"favicon.ico":          "image/x-icon",
+	"favicon.svg":          "image/svg+xml",
+	"apple-touch-icon.png": "image/png",
 }
 
 // IsCoreAsset reports whether the core serves name at /__bitbang__/ itself --
@@ -298,7 +311,7 @@ func notFoundMetaPage(w http.ResponseWriter, name string, plugins PluginFiles) {
 // Static returns an http.Handler that serves the signaling server's static
 // assets from staticDir. Routes:
 //
-//	GET /favicon.ico            -> favicon.png
+//	GET /favicon.ico            -> favicon.ico, cacheable
 //	GET /__bitbang__/<file>     -> whitelisted assets with no-cache headers
 //	GET /                       -> bootstrap.html with FRONT_PAGE splice
 //	GET /<uid>                  -> bootstrap.html (or <uid>.js if uid ends in .js)
@@ -329,7 +342,7 @@ func Static(stamps *StampCache, frontPagePath string, plugins PluginFiles) http.
 
 		switch {
 		case path == "/favicon.ico":
-			serveFile(w, r, staticDir, "favicon.png", "image/png", false)
+			serveFile(w, r, staticDir, "favicon.ico", iconAssets["favicon.ico"], false)
 			return
 
 		case strings.HasPrefix(path, "/__bitbang__/"):
@@ -357,8 +370,8 @@ func Static(stamps *StampCache, frontPagePath string, plugins PluginFiles) http.
 				http.NotFound(w, r)
 				return
 			}
-			if name == "favicon.ico" {
-				serveFile(w, r, staticDir, "favicon.png", "image/png", false)
+			if ct, ok := iconAssets[name]; ok {
+				serveFile(w, r, staticDir, name, ct, false)
 				return
 			}
 			// Top-level .js files served with no-cache; sw.js gets the

@@ -17,13 +17,16 @@
     <meta property="og:description" content="Connect to any device from your browser. No account, no port forwarding, no client to install — end-to-end encrypted peer-to-peer links.">
     <meta property="og:url" content="https://bitba.ng/">
     <meta name="twitter:card" content="summary">
-    <!-- Explicit favicon link bypasses the browser's default
+    <!-- Explicit icon links bypass the browser's default
          autodiscovery of /favicon.ico, which the SW intercepts and
          tries to proxy through the device (where it 404s). The
          /__bitbang__/* prefix is on isServerEndpoint's skip list, so
-         the request goes straight to bitbang-server's static.go,
-         which maps favicon.ico → favicon.png. -->
-    <link rel="icon" type="image/png" href="/__bitbang__/favicon.ico">
+         the requests go straight to bitbang-server's static.go. The
+         SVG turns white in a dark theme; the .ico is for browsers
+         without SVG icons. -->
+    <link rel="icon" href="/__bitbang__/favicon.ico" sizes="48x48">
+    <link rel="icon" href="/__bitbang__/favicon.svg" type="image/svg+xml">
+    <link rel="apple-touch-icon" href="/__bitbang__/apple-touch-icon.png">
     <script src="/__bitbang__/runtime-common.js"></script>
     <script>
         // !debug (fragment flag, see CONVENTIONS.md) loads eruda -- a floating
