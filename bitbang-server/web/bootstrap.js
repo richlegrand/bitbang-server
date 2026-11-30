@@ -1067,7 +1067,7 @@ function retireOldWorker() {
         // never overwritten by _print() or by the iframe title the way
         // the device flow overwrites it — set it explicitly, or the tab
         // and any bookmark keep the bare static fallback.
-        document.title = 'BitBang';
+        document.title = 'bitBang';
         // If the operator's snippet provided a #bb-pair-input slot, the
         // form renders there and #connection-ui is unused — hide it so
         // the placeholder doesn't sit below the snippet. If no slot,

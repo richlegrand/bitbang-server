@@ -249,7 +249,7 @@
         Registration.prototype.unregister = function() {
             var w = this.active || this.waiting || this.installing;
             if (w && new URL(w.scriptURL).pathname === '/__bitbang__/label-sw.js') {
-                console.log('[BitBang] Refused to unregister the BitBang worker');
+                console.log('[BitBang] Refused to unregister the bitBang worker');
                 return Promise.resolve(true);
             }
             return origUnregister.apply(this, arguments);

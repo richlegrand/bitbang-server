@@ -165,12 +165,12 @@ func serveLabelTopLevel(w http.ResponseWriter, parent string) {
 const labelTopLevelPage = `<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Open from your link - BitBang</title>
+<title>Open from your link - bitBang</title>
 <!-- top-level -->
 <style>body{font:16px/1.5 system-ui,sans-serif;max-width:32em;margin:3em auto;padding:0 16px}</style>
-<p>This page only works inside the BitBang tab it came from.</p>
+<p>This page only works inside the bitBang tab it came from.</p>
 <p>Go back to that tab, or open the device again from its link.</p>
-<p><a href="//%s/">BitBang</a></p>
+<p><a href="//%s/">bitBang</a></p>
 `
 
 // serveLabelStart serves the start page, stamped, uncached: a stale one would

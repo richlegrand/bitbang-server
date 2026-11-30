@@ -289,7 +289,7 @@ Then point a real device at it:
 bitbang serve shell --server test.bitba.ng
 ```
 
-The printed URL looks like `https://test.bitba.ng/<UID>#<code>` — the fragment is the access code and never reaches the server. Opening it should load the BitBang bootstrap page and connect. `/status` should now show `"devices":1` (with the token header above, or
+The printed URL looks like `https://test.bitba.ng/<UID>#<code>` — the fragment is the access code and never reaches the server. Opening it should load the bitBang bootstrap page and connect. `/status` should now show `"devices":1` (with the token header above, or
 from the host over loopback).
 
 Then check the label hosts. Any 16-character lowercase base32 name will do:

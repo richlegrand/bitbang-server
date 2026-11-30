@@ -2290,7 +2290,7 @@ class ContentFrame {
     retitle(always) {
         let title = '';
         try { title = this.el.contentDocument?.title || ''; } catch (e) {}
-        title = title || this.hooks.name() || 'BitBang';
+        title = title || this.hooks.name() || 'bitBang';
         if (always || title !== tabTitle.page) tabTitle.setPage(title);
     }
 
@@ -4249,9 +4249,9 @@ class BitBangConnection {
 (async function () {
     console.log('[Connection] starting', location.href.split('#')[0]);
     if (window.parent === window) {
-        document.title = 'Open from your link - BitBang';
+        document.title = 'Open from your link - bitBang';
         const ui = document.getElementById('connection-ui');
-        if (ui) ui.textContent = 'This page only works inside the BitBang tab it came from. '
+        if (ui) ui.textContent = 'This page only works inside the bitBang tab it came from. '
             + 'Go back to that tab, or open the device again from its link.';
         return;
     }

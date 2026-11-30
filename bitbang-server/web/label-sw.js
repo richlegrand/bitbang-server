@@ -551,7 +551,7 @@ self.addEventListener('fetch', (event) => {
     // (label.go), whatever the path.
     if (req.mode === 'navigate' && req.destination === 'document') {
         event.respondWith(fetch(req).catch(() => new Response(
-            'Open this device from its BitBang link.', { status: 404 })));
+            'Open this device from its bitBang link.', { status: 404 })));
         return;
     }
 

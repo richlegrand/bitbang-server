@@ -17,7 +17,7 @@ The Go server lives at `~/bitbang-server/bitbang-server/signaling-go/`, sibling 
 - Static assets (`sw.js`, `bootstrap.js`, `bootstrap.html`, etc.) are served by both servers — shared repo means one source of truth.
 - Cutover is trivial: stop deploying `signaling/`, point upload scripts at `signaling-go/`, eventually delete the Python directory.
 - A branch would give side-by-side *source*, not *runtime* — wrong shape for this problem.
-- A separate repo would duplicate static assets and add a fourth BitBang repo to maintain. Only worth it if `bitbang-server-go` later becomes public while `signaling.py` stays private; if that becomes a priority, `git subtree split` extracts cleanly later.
+- A separate repo would duplicate static assets and add a fourth bitBang repo to maintain. Only worth it if `bitbang-server-go` later becomes public while `signaling.py` stays private; if that becomes a priority, `git subtree split` extracts cleanly later.
 
 ## v1 scope — parity port
 
