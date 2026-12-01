@@ -447,6 +447,9 @@ class PairingFlow {
 // via pairUI so the page is still usable when no snippet is configured.
 function showPairingInput() {
     const slot = document.getElementById('bb-pair-input');
+    // A front page that puts the form below the fold says so with
+    // data-autofocus="off"; autofocus there would scroll the page down to it.
+    const autofocus = !(slot && slot.dataset.autofocus === 'off');
     let root;
     if (slot) {
         // Operator-supplied front page provides framing; we just fill the
@@ -465,7 +468,7 @@ function showPairingInput() {
     root.innerHTML =
         `<h2>Enter pairing code</h2>` +
         `<p>Type the 6-digit code the device owner gave you.</p>` +
-        `<input class="pair-input" id="pair-code-in" inputmode="numeric" pattern="\\d*" maxlength="6" autofocus>` +
+        `<input class="pair-input" id="pair-code-in" inputmode="numeric" pattern="\\d*" maxlength="6"${autofocus ? ' autofocus' : ''}>` +
         `<div><button class="pair-btn" id="pair-go" disabled>Connect</button></div>`;
     const input = document.getElementById('pair-code-in');
     const button = document.getElementById('pair-go');
