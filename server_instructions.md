@@ -249,9 +249,9 @@ cd ~/bitbang-server/bitbang-server
 What it actually does:
 
 1. Cross-compiles `signaling-go` (`CGO_ENABLED=0 GOOS=linux GOARCH=amd64`). Production also builds `bitbang-metrics-dump`.
-2. Tars the binary, `test.env`, `test.front.html`, the unit file, and `web/`.
+2. Tars the binary, `test.env`, the unit file, and `web/`, plus the installer's page from bitbang-installer (as `setup/`) and the front page from bitbang-site's `front/test.html` (as `front.html`), when those checkouts sit beside this one.
 3. `scp`s to `$SERVER_SSH_DIR` and extracts.
-4. Copies `deploy/test.env` → `.env` and `deploy/test.front.html` → `front.html`.
+4. Copies `deploy/test.env` → `.env`. The front page unpacks straight to `front.html`.
 5. `systemctl --user restart signaling-test.service`, then prints `systemctl --user status`.
 6. Curls `/status` on the remote's localhost port and prints it. This
    works without a token: `STATUS_TOKEN` exempts loopback, so a caller

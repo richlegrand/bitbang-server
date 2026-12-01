@@ -55,14 +55,28 @@ if [ -d "${INSTALLER_DIR}/web" ]; then
     SETUP=(-C "${STAGE}" setup)
 fi
 
+# bitba.ng's front page, from the private bitbang-site repository beside this
+# one (SITE_DIR in test.deploy to put it elsewhere). It is the site's, not
+# the server's, so this tree never holds it. Without a checkout, the front
+# page on the server is left as it was.
+SITE_DIR="${SITE_DIR:-${ROOT}/../../bitbang-site}"
+FRONT=()
+if [ -f "${SITE_DIR}/front/test.html" ]; then
+    echo "Front page from ${SITE_DIR}/front/test.html"
+    cp "${SITE_DIR}/front/test.html" "${STAGE}/front.html"
+    FRONT=(-C "${STAGE}" front.html)
+else
+    echo "No ${SITE_DIR}/front/test.html; the front page is left as it was."
+fi
+
 tar cvfz "${TARFILE}" \
     ${EXCLUDES[@]+"${EXCLUDES[@]}"} \
     signaling-go \
     deploy/test.env \
-    deploy/test.front.html \
     deploy/"${SERVICE}" \
     web \
-    ${SETUP[@]+"${SETUP[@]}"}
+    ${SETUP[@]+"${SETUP[@]}"} \
+    ${FRONT[@]+"${FRONT[@]}"}
 
 scp -i "${SERVER_SSH_KEY}" "${TARFILE}" "${SERVER_SSH}:${SERVER_SSH_DIR}/${TARFILE}"
 
@@ -79,7 +93,6 @@ ssh "${SERVER_SSH}" -i "${SERVER_SSH_KEY}" "
     tar xvfz ${TARFILE}
 
     cp deploy/test.env .env
-    cp deploy/test.front.html front.html
     cp deploy/${SERVICE} ${SERVICE}
 
     systemctl --user restart ${SERVICE}

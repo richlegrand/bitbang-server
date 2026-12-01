@@ -68,15 +68,29 @@ if [ -d "${INSTALLER_DIR}/web" ]; then
     fi
 fi
 
+# bitba.ng's front page, from the private bitbang-site repository beside this
+# one (SITE_DIR in production.deploy to put it elsewhere). It is the site's, not
+# the server's, so this tree never holds it. Without a checkout, the front
+# page on the server is left as it was.
+SITE_DIR="${SITE_DIR:-${ROOT}/../../bitbang-site}"
+FRONT=()
+if [ -f "${SITE_DIR}/front/production.html" ]; then
+    echo "Front page from ${SITE_DIR}/front/production.html"
+    cp "${SITE_DIR}/front/production.html" "${STAGE}/front.html"
+    FRONT=(-C "${STAGE}" front.html)
+else
+    echo "No ${SITE_DIR}/front/production.html; the front page is left as it was."
+fi
+
 tar cvfz "${TARFILE}" \
     ${EXCLUDES[@]+"${EXCLUDES[@]}"} \
     signaling-go \
     bitbang-metrics-dump \
     deploy/production.env \
-    deploy/production.front.html \
     deploy/"${SERVICE}" \
     web \
-    ${SETUP[@]+"${SETUP[@]}"}
+    ${SETUP[@]+"${SETUP[@]}"} \
+    ${FRONT[@]+"${FRONT[@]}"}
 
 scp -i "${SERVER_SSH_KEY}" "${TARFILE}" "${SERVER_SSH}:${SERVER_SSH_DIR}/${TARFILE}"
 
@@ -92,10 +106,10 @@ ssh "${SERVER_SSH}" -i "${SERVER_SSH_KEY}" "
     if tar tzf ${TARFILE} | grep -q '^setup/'; then rm -rf setup; fi
     tar xvfz ${TARFILE}
 
-    # Move runtime env and service file to the locations systemd expects,
-    # and the front-page snippet to where FRONT_PAGE_PATH points.
+    # Move runtime env and service file to the locations systemd expects.
+    # The front page, when this deploy carries one, unpacked straight to
+    # front.html, where FRONT_PAGE_PATH points.
     cp deploy/production.env .env
-    cp deploy/production.front.html front.html
     cp deploy/${SERVICE} ${SERVICE}
 
     systemctl --user restart ${SERVICE}
