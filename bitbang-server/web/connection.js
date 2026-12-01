@@ -3881,8 +3881,9 @@ class BitBangConnection {
             this.connectionUI.innerHTML = `
                 <div style="font-size: 14px; margin-bottom: 12px;">${message}</div>
                 <button id="bb-reload-btn"
-                        style="padding: 6px 14px; font-size: 14px; border: 1px solid #ccc;
-                               border-radius: 3px; background: #fff; cursor: pointer;">Reload</button>
+                        style="padding: 6px 14px; font-size: 14px; border: 1px solid var(--bb-line);
+                               border-radius: 3px; background: none; color: inherit;
+                               cursor: pointer;">Reload</button>
             `;
             this.connectionUI.style.display = '';
             document.getElementById('bb-reload-btn').onclick = () => reloadTab();

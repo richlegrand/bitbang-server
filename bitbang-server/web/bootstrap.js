@@ -242,23 +242,23 @@ const pairUI = {
         s.id = 'pair-style';
         s.textContent = `
             .pair-box{max-width:420px;margin:48px auto;padding:0 20px;text-align:center;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;}
-            .pair-box h2{font-size:18px;font-weight:600;margin-bottom:12px;color:#111;}
-            .pair-box p{font-size:14px;color:#555;line-height:1.5;margin:8px 0;}
-            .pair-sas{font-size:44px;font-weight:700;letter-spacing:.12em;color:#111;margin:18px 0;font-variant-numeric:tabular-nums;}
-            .pair-wait{color:#888;font-size:13px;margin-top:18px;}
-            .pair-err{color:#c00;}
-            .pair-spinner{display:inline-block;width:22px;height:22px;border:3px solid #ddd;border-top-color:#555;border-radius:50%;animation:pairspin .8s linear infinite;}
+            .pair-box h2{font-size:18px;font-weight:600;margin-bottom:12px;color:var(--bb-text);}
+            .pair-box p{font-size:14px;color:var(--bb-muted);line-height:1.5;margin:8px 0;}
+            .pair-sas{font-size:44px;font-weight:700;letter-spacing:.12em;color:var(--bb-text);margin:18px 0;font-variant-numeric:tabular-nums;}
+            .pair-wait{color:var(--bb-muted);font-size:13px;margin-top:18px;}
+            .pair-err{color:var(--bb-error);}
+            .pair-spinner{display:inline-block;width:22px;height:22px;border:3px solid var(--bb-line);border-top-color:var(--bb-muted);border-radius:50%;animation:pairspin .8s linear infinite;}
             .pair-spinner.small{width:13px;height:13px;border-width:2px;vertical-align:-2px;margin-right:6px;}
             @keyframes pairspin{to{transform:rotate(360deg)}}
-            .pair-input{font-size:28px;letter-spacing:.25em;text-align:center;width:200px;padding:10px;border:2px solid #ccc;border-radius:8px;font-variant-numeric:tabular-nums;}
-            .pair-btn{display:inline-block;margin-top:14px;padding:10px 18px;font-size:14px;border:none;border-radius:8px;background:#111;color:#fff;cursor:pointer;}
-            .pair-btn:disabled{background:#bbb;cursor:not-allowed;}
-            .pair-link{color:#06c;cursor:pointer;text-decoration:underline;background:none;border:none;font-size:14px;}
-            .pair-modal-bg{position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;z-index:99999;}
-            .pair-modal{background:#fff;max-width:420px;width:90%;padding:24px;border-radius:14px;box-shadow:0 10px 40px rgba(0,0,0,.25);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;}
+            .pair-input{font-size:28px;letter-spacing:.25em;text-align:center;width:200px;padding:10px;border:2px solid var(--bb-line);border-radius:8px;background:var(--bb-bg);color:var(--bb-text);font-variant-numeric:tabular-nums;}
+            .pair-btn{display:inline-block;margin-top:14px;padding:10px 18px;font-size:14px;border:none;border-radius:8px;background:var(--bb-text);color:var(--bb-bg);cursor:pointer;}
+            .pair-btn:disabled{opacity:.45;cursor:not-allowed;}
+            .pair-link{color:var(--bb-accent);cursor:pointer;text-decoration:underline;background:none;border:none;font-size:14px;}
+            .pair-modal-bg{position:fixed;inset:0;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;z-index:99999;}
+            .pair-modal{background:var(--bb-panel);color:var(--bb-text);border:1px solid var(--bb-line);max-width:420px;width:90%;padding:24px;border-radius:14px;box-shadow:0 10px 40px rgba(0,0,0,.5);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;}
             .pair-modal h3{font-size:17px;margin-bottom:10px;}
-            .pair-modal p{font-size:13px;color:#555;margin:8px 0;}
-            .pair-url{font-family:"SF Mono",Menlo,monospace;font-size:12px;background:#f4f4f4;border:1px solid #e0e0e0;border-radius:8px;padding:10px;word-break:break-all;user-select:all;margin:10px 0;}
+            .pair-modal p{font-size:13px;color:var(--bb-muted);margin:8px 0;}
+            .pair-url{font-family:"SF Mono",Menlo,monospace;font-size:12px;background:var(--bb-bg);border:1px solid var(--bb-line);border-radius:8px;padding:10px;word-break:break-all;user-select:all;margin:10px 0;}
             .pair-modal .pair-priv{font-size:12px;}
             .pair-row{display:flex;gap:10px;align-items:center;margin-top:14px;}
         `;
@@ -503,7 +503,7 @@ function showBookmarkModal() {
         `<p>Save this link to reconnect instantly — no code needed next time:</p>` +
         `<div class="pair-url" id="pair-url"></div>` +
         `<div class="pair-row"><button class="pair-btn" id="pair-copy">Copy link</button>` +
-        `<span style="font-size:12px;color:#888">or press ${shortcut} to bookmark</span></div>` +
+        `<span style="font-size:12px;color:var(--bb-muted)">or press ${shortcut} to bookmark</span></div>` +
         `<p class="pair-priv">This link connects straight to the device — keep it private.</p>` +
         `<div class="pair-row" style="justify-content:flex-end"><button class="pair-btn" id="pair-done">Done</button></div>`;
     bg.appendChild(modal);
@@ -723,7 +723,7 @@ class DeviceTab {
         frame.sandbox = FRAME_SANDBOX;
         frame.allow = FRAME_ALLOW;
         frame.style.cssText = 'position:fixed;top:0;left:0;width:100%;height:100%;'
-            + 'border:none;z-index:1;background:#fff;';
+            + 'border:none;z-index:1;background:var(--bb-bg);';
         // The frame's own URL says what it needs to start, none of it secret:
         // see parseStartURL in connection.js.
         const at = this.target ? '@' + encodeURIComponent(this.target) : '';
@@ -935,18 +935,19 @@ class DeviceTab {
     showPINPrompt(errorMessage) {
         this.hidePINPrompt();
         const el = document.createElement('div');
-        el.style.cssText = 'position:fixed;inset:0;z-index:2;background:#fff;'
-            + 'padding:12px 16px;font:13px/1.6 "SF Mono",Menlo,Monaco,Consolas,monospace;color:#333;';
+        el.style.cssText = 'position:fixed;inset:0;z-index:2;background:var(--bb-bg);'
+            + 'padding:12px 16px;font:13px/1.6 "SF Mono",Menlo,Monaco,Consolas,monospace;color:var(--bb-text);';
         el.innerHTML = `
             <div style="font-size: 14px; margin-bottom: 8px;">PIN Required</div>
-            <div id="pin-error" style="color: #c00; margin-bottom: 8px;"></div>
+            <div id="pin-error" style="color: var(--bb-error); margin-bottom: 8px;"></div>
             <div style="display: flex; gap: 6px; align-items: center;">
                 <input type="password" id="pin-input" placeholder="PIN"
-                       style="padding: 4px 8px; font-size: 14px; border: 1px solid #ccc;
+                       style="padding: 4px 8px; font-size: 14px; border: 1px solid var(--bb-line);
                               border-radius: 3px; width: 120px; outline: none;">
                 <button id="pin-submit"
-                        style="padding: 4px 12px; font-size: 14px; border: 1px solid #ccc;
-                               border-radius: 3px; background: #fff; cursor: pointer;">OK</button>
+                        style="padding: 4px 12px; font-size: 14px; border: 1px solid var(--bb-line);
+                               border-radius: 3px; background: var(--bb-panel); color: var(--bb-text);
+                               cursor: pointer;">OK</button>
             </div>`;
         document.body.appendChild(el);
         this.pinOverlay = el;
