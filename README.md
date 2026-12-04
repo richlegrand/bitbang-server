@@ -159,9 +159,12 @@ cd bitbang-server
 go build ./...
 go test ./...     # ~16s; pairing and handler suites include real timing waits
 go vet ./...
+node --test web_test/*.test.js
 ```
 
 The handler and pairing suites exercise the 3-second lookup delay and full pair round-trips against a live `httptest` server, so they're slow by design.
+
+`web_test/` runs the browser runtime's own scripts under Node (22 or later), with stand-ins for the browser globals they reach (`web_test/load.js`): the data channel's framing and SWSP v4 credit, proxied requests and uploads, WebSockets, and the label worker's request and response bodies.
 
 Protocol constants (`ProtocolVersion`, `MinProtocolVersion`) live in `internal/wire`. UIDs are the first 32 hex characters of `SHA256(public_key_DER)`, and the server verifies device signatures across **RSA ≥2048, ECDSA P-256, and Ed25519** -- see `internal/identity`.
 
