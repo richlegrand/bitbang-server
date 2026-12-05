@@ -1,4 +1,4 @@
-# BitBang Server
+# bitBang Server
 
 Signaling server for [bitBang](https://github.com/richlegrand/bitbang) -- a single static Go binary that brokers WebRTC connections between devices and browsers, and serves the browser-side bootstrap assets.
 
