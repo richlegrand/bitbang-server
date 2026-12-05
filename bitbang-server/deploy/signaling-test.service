@@ -1,5 +1,5 @@
 [Unit]
-Description=BitBang signaling server (Go, test deploy)
+Description=bitBang signaling server (Go, test deploy)
 After=network.target
 
 [Service]

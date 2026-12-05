@@ -1,5 +1,9 @@
 # bitBang Server
 
+[![CI](https://github.com/richlegrand/bitbang-server/actions/workflows/ci.yml/badge.svg)](https://github.com/richlegrand/bitbang-server/actions/workflows/ci.yml)
+![Go](https://img.shields.io/github/go-mod/go-version/richlegrand/bitbang-server?filename=bitbang-server%2Fgo.mod)
+![License](https://img.shields.io/github/license/richlegrand/bitbang-server)
+
 Signaling server for [bitBang](https://github.com/richlegrand/bitbang) -- a single static Go binary that brokers WebRTC connections between devices and browsers, and serves the browser-side bootstrap assets.
 
 It is deliberately a **blind pipe**. It routes by device UID, relays SDP and ICE candidates, and hands out ephemeral TURN credentials. It never holds a private key, never terminates the peer-to-peer encryption, and never sees the access code -- that lives in the URL fragment, which browsers don't transmit. A full compromise of this server exposes which UIDs are online and their public keys, and nothing else.

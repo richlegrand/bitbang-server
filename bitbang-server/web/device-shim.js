@@ -239,7 +239,7 @@
     // connection frame registers it again.
     if (navigator.serviceWorker) {
         navigator.serviceWorker.register = function(scriptURL) {
-            console.log('[BitBang] Ignored a service worker registration from the device page:', scriptURL);
+            console.log('[bitBang]Ignored a service worker registration from the device page:', scriptURL);
             return Promise.resolve(navigator.serviceWorker.ready);
         };
     }
@@ -249,7 +249,7 @@
         Registration.prototype.unregister = function() {
             var w = this.active || this.waiting || this.installing;
             if (w && new URL(w.scriptURL).pathname === '/__bitbang__/label-sw.js') {
-                console.log('[BitBang] Refused to unregister the bitBang worker');
+                console.log('[bitBang]Refused to unregister the bitBang worker');
                 return Promise.resolve(true);
             }
             return origUnregister.apply(this, arguments);

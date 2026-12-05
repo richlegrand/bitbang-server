@@ -575,7 +575,7 @@ self.addEventListener('fetch', (event) => {
         event.respondWith(attributable(event).then((ok) => {
             if (!ok) {
                 console.warn('[label-sw] refused a navigation from outside this origin:', url.pathname);
-                return new Response('BitBang: this page can only be opened from its own device page.',
+                return new Response('bitBang: this page can only be opened from its own device page.',
                     { status: 403, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
             }
             return proxyToDevice(event);
@@ -811,7 +811,7 @@ async function proxyToDevice(event, picked = null) {
     if (config.debug) console.log(`[label-sw] ${request.method} ${devicePath} -> connection: ${!!connection}`);
     if (!connection) {
         console.warn('[label-sw] no connection frame');
-        return new Response('BitBang: no connection', { status: 503 });
+        return new Response('bitBang: no connection', { status: 503 });
     }
 
     const channel = new MessageChannel();
@@ -849,7 +849,7 @@ async function proxyToDevice(event, picked = null) {
         let timeout = null;
         if (!hasBody) {
             timeout = setTimeout(() => {
-                if (!resolved) resolve(new Response('BitBang: request timeout', { status: 504 }));
+                if (!resolved) resolve(new Response('bitBang: request timeout', { status: 504 }));
             }, 30000);
         }
 
@@ -895,7 +895,7 @@ async function proxyToDevice(event, picked = null) {
                 clearTimeout(timeout);
                 upload.stop();
                 body.fail(message);
-                if (!resolved) resolve(new Response(`BitBang: ${message}`, { status: 500 }));
+                if (!resolved) resolve(new Response(`bitBang: ${message}`, { status: 500 }));
             }
         };
     });
