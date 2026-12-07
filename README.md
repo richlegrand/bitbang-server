@@ -1,7 +1,7 @@
 # bitBang Server
 
 [![CI](https://github.com/richlegrand/bitbang-server/actions/workflows/ci.yml/badge.svg)](https://github.com/richlegrand/bitbang-server/actions/workflows/ci.yml)
-![Go](https://img.shields.io/github/go-mod/go-version/richlegrand/bitbang-server?filename=bitbang-server%2Fgo.mod)
+![Go 1.25+](https://img.shields.io/badge/go-1.25%2B-00ADD8?logo=go&logoColor=white)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 This is part of the [bitBang](https://github.com/richlegrand/bitbang) project.
