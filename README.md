@@ -2,7 +2,9 @@
 
 [![CI](https://github.com/richlegrand/bitbang-server/actions/workflows/ci.yml/badge.svg)](https://github.com/richlegrand/bitbang-server/actions/workflows/ci.yml)
 ![Go](https://img.shields.io/github/go-mod/go-version/richlegrand/bitbang-server?filename=bitbang-server%2Fgo.mod)
-![License](https://img.shields.io/github/license/richlegrand/bitbang-server)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+
+This is part of the [bitBang](https://github.com/richlegrand/bitbang) project.
 
 Signaling server for [bitBang](https://github.com/richlegrand/bitbang) -- a single static Go binary that brokers WebRTC connections between devices and browsers, and serves the browser-side bootstrap assets.
 
