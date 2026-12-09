@@ -15,11 +15,12 @@
 //	                     release is reported to clients. Empty disables
 //	                     polling entirely (no outbound requests).
 //	VERSION_POLL_INTERVAL  Seconds between polls (default 3600)
-//	TRUST_PROXY_HEADERS  When "true", honor X-Real-IP/X-Forwarded-For for
-//	                     browser-IP capture. Enable only behind a proxy
-//	                     that strips these headers from inbound requests.
-//	METRICS_PATH         When set, periodically append /status counters
-//	                     as JSONL to this file. Empty disables.
+//	TRUST_PROXY_HEADERS  When "true", honor X-Real-IP for browser-IP
+//	                     capture (X-Forwarded-For is never consulted).
+//	                     Enable only behind a proxy that sets X-Real-IP
+//	                     itself, overwriting any inbound value.
+//	METRICS_PATH         When set, periodically snapshot the /status
+//	                     counters into this SQLite file. Empty disables.
 //	METRICS_INTERVAL     Snapshot cadence in seconds (default 300 = 5 min).
 //	INSTALL_URL          When set, GET /install responds with a 302 to
 //	                     this URL. Empty (default) responds 404. Lets
@@ -294,7 +295,7 @@ type config struct {
 	VersionRepos        []releases.Repo
 	VersionPollInterval int
 
-	// MetricsPath, when non-empty, enables the periodic JSONL snapshot of
+	// MetricsPath, when non-empty, enables the periodic SQLite snapshot of
 	// /status counters at MetricsInterval seconds. Empty disables.
 	MetricsPath     string
 	MetricsInterval int

@@ -6,7 +6,7 @@
 
 This is part of the [bitBang](https://github.com/richlegrand/bitbang) project.
 
-Signaling server for [bitBang](https://github.com/richlegrand/bitbang) -- a single static Go binary that brokers WebRTC connections between devices and browsers, and serves the browser-side bootstrap assets.
+A single static Go binary that brokers WebRTC connections between devices and browsers, and serves the browser-side bootstrap assets.
 
 It is deliberately a **blind pipe**. It routes by device UID, relays SDP and ICE candidates, and hands out ephemeral TURN credentials. It never holds a private key, never terminates the peer-to-peer encryption, and never sees the access code -- that lives in the URL fragment, which browsers don't transmit. A full compromise of this server exposes which UIDs are online, their public keys, the IP addresses of devices and connecting browsers, and when they connect. It can't read the traffic, but it could serve browsers a tampered runtime -- the one place a browser trusts it. [Minimal-Trust Signaling](https://github.com/richlegrand/bitbang/blob/main/trustless-signaling.md) draws the exact line.
 
@@ -33,7 +33,11 @@ bitbang-server/            ← repo root (this README)
 │   │   ├── pairing/       6-digit pair-code table
 │   │   ├── turn/          coturn REST credential minting
 │   │   ├── metrics/       counters + periodic SQLite snapshots
-│   │   └── identity/      UID derivation, signature verification
+│   │   ├── identity/      UID derivation, signature verification
+│   │   ├── wire/          the JSON message types and protocol version
+│   │   ├── releases/      newest published version of each bitBang project
+│   │   ├── plugin/        features that aren't signaling
+│   │   └── ratelimit/     the seam for future rate limiting
 │   ├── web/               browser assets (bootstrap.js, sw.js, shims)
 │   └── deploy/            systemd units, env templates, upload scripts
 └── server_instructions.md  nginx + TLS + DNS setup
@@ -73,8 +77,13 @@ All configuration is environment variables. Everything has a working default exc
 | `TURN_MAX_ACTIVE` | `0` | Cap on concurrent TURN grants; `0` = uncapped |
 | `METRICS_PATH` | -- | SQLite file for periodic `/status` snapshots; empty disables |
 | `METRICS_INTERVAL` | `300` | Snapshot cadence, seconds |
+| `STATUS_TOKEN` | -- | When set, `/status` needs `Authorization: Bearer <token>` except from loopback; empty leaves `/status` public |
+| `VERSION_REPOS` | -- | Comma-separated `owner/repo=key` pairs whose latest release is reported to clients, for update notices; empty disables polling (no outbound requests) |
+| `VERSION_POLL_INTERVAL` | `3600` | Seconds between release polls |
 | `INSTALL_URL` | -- | `GET /install` 302s here; empty returns 404 |
 | `FRONT_PAGE_PATH` | -- | HTML snippet spliced into the entry page at `<!-- FRONT_PAGE -->` |
+| `SETUP_DIR` | `./setup` | Served at `/setup/`: the web installer's page |
+| `FIRMWARE_DIR` | `./firmware` | Served at `/firmware/`: the images the installer flashes |
 
 Templates with commentary live in `deploy/production.env.example` and `deploy/test.env.example`.
 
@@ -180,4 +189,6 @@ MIT. See [LICENSE](LICENSE).
 
 ## Contributing
 
-Issues and PRs welcome.
+Questions go in
+[Discussions](https://github.com/richlegrand/bitbang/discussions). Issues and
+PRs are welcome.

@@ -58,11 +58,11 @@ type Deps struct {
 	PingInterval time.Duration
 	PongWait     time.Duration
 
-	// TrustProxyHeaders controls whether X-Real-IP / X-Forwarded-For are
-	// honored when capturing the browser's IP for relayed "request"
-	// messages. Enable only when the server runs behind a reverse proxy
-	// that strips these headers from inbound requests; otherwise clients
-	// can spoof the value.
+	// TrustProxyHeaders controls whether X-Real-IP is honored when
+	// capturing the browser's IP for relayed "request" messages
+	// (X-Forwarded-For never is; see clientIP in client_ws.go). Enable only
+	// when the server runs behind a reverse proxy that sets X-Real-IP
+	// itself; otherwise clients can spoof the value.
 	TrustProxyHeaders bool
 
 	// StatusToken, when non-empty, restricts /status to requests bearing
