@@ -75,6 +75,7 @@ All configuration is environment variables. Everything has a working default exc
 | `COTURN_SECRET` | -- | coturn `static-auth-secret` (sensitive) |
 | `COTURN_TTL` | `86400` | TURN credential lifetime, seconds |
 | `TURN_MAX_ACTIVE` | `0` | Cap on concurrent TURN grants; `0` = uncapped |
+| `TURN_RENEW` | `false` | `true` lets a page renew a relayed session before its credential expires. Off, a relayed session ends at the expiry, so `COTURN_TTL` caps its length |
 | `METRICS_PATH` | -- | SQLite file for periodic `/status` snapshots; empty disables |
 | `METRICS_INTERVAL` | `300` | Snapshot cadence, seconds |
 | `STATUS_TOKEN` | -- | When set, `/status` needs `Authorization: Bearer <token>` except from loopback; empty leaves `/status` public |
@@ -109,10 +110,12 @@ realm=turn.example.com
 Then set `COTURN_HOST` and `COTURN_SECRET`. They must match exactly, or every credential is rejected. Confirm from the log line at startup:
 
 ```
-INFO TURN: using coturn host=turn.example.com ttl_s=3600 max_active=0
+INFO TURN: using coturn host=turn.example.com ttl_s=3600 max_active=0 renew=false
 ```
 
 `TURN_MAX_ACTIVE` caps concurrent grants -- relay bandwidth is the expensive resource, so this is the lever that bounds cost. `0` means no cap.
+
+`TURN_RENEW` is the other lever. Off (the default), a relayed session ends when its credential does: the tab warns a minute before, then shows a reload screen. On, a page that's in front of someone renews 30 s before the expiry with a soft reconnect, so the session carries on; a hidden tab still ends. Direct sessions are never affected.
 
 ## Deploying
 

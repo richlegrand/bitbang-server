@@ -176,9 +176,9 @@ func NewError(code, message string) Error {
 
 // Offer is a WebRTC offer SDP relayed between device and client.
 // When device→server, the device's offer includes streams (mid→name).
-// When server→client, the server attaches ice_servers, turn_unavailable, and
-// device_pubkey. device_pubkey is the base64 DER SubjectPublicKeyInfo the
-// device presented at register time; the browser checks
+// When server→client, the server attaches ice_servers, turn_unavailable,
+// turn_renew, and device_pubkey. device_pubkey is the base64 DER
+// SubjectPublicKeyInfo the device presented at register time; the browser checks
 // hash(device_pubkey) == uid and uses the key to encrypt the
 // bidirectional-verify payload that rides on the answer.
 type Offer struct {
@@ -190,6 +190,11 @@ type Offer struct {
 	TURNUnavailable bool              `json:"turn_unavailable,omitempty"`
 	DeviceName      string            `json:"device_name,omitempty"`
 	DevicePubkey    string            `json:"device_pubkey,omitempty"`
+
+	// TURNRenew lets the page renew a relayed session before its credential
+	// expires. Without it the session ends at the expiry, which is what caps
+	// a relayed session's length, and with it the relay's bandwidth bill.
+	TURNRenew bool `json:"turn_renew,omitempty"`
 
 	// DeviceBoot is the boot identity from Register, stamped here as well as
 	// announced in DeviceUp. Two routes for one fact, and this is the one

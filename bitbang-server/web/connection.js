@@ -395,8 +395,9 @@ const RECONNECT_SETTLE_MS = 2000;    // after offline→online, let the network 
 // not being there yet costs the server one cheap request per attempt.
 const RECONNECT_SLOW_MS = 30000;
 
-// A relayed session on a visible page renews its TURN credential this long
-// before it expires, through the same soft reconnect: a fresh request, so a
+// Where the server allows it (turn_renew on the offer), a relayed session on
+// a visible page renews its TURN credential this long before it expires,
+// through the same soft reconnect: a fresh request, so a
 // fresh credential through the server's capacity check. Ahead of the expiry
 // rather than at it, because the relay ends the allocation when the
 // credential runs out, and renewing then means renewing a dropped connection.
@@ -775,6 +776,7 @@ class RelayMonitor {
         this.debug = debug;
         this.usingRelay = false;
         this.expiryMs = null;      // the credential's, from the offer's TURN username
+        this.renew = false;        // the offer's turn_renew: may this page renew it
         this.monitorTimer = null;
         this.warnTimer = null;
         this.endTimer = null;
@@ -783,9 +785,12 @@ class RelayMonitor {
     // The relay credential of a new offer. The coturn REST-API username is
     // "<epoch>[:<user_name>]"; the server stamps the same epoch on every
     // entry, so the first match wins. Single-phase ICE stamps TURN up front,
-    // so there is no separate post-stall push.
-    setCredential(servers) {
+    // so there is no separate post-stall push. `renew` is the offer's
+    // turn_renew: whether the server lets this page renew the session before
+    // the credential expires (TURN_RENEW on the server, off by default).
+    setCredential(servers, renew) {
         this.expiryMs = null;
+        this.renew = !!renew;
         if (!Array.isArray(servers)) return;
         for (const s of servers) {
             const m = s && s.username && /^(\d+)(:|$)/.exec(s.username);
@@ -946,8 +951,16 @@ class RelayMonitor {
         tabTitle.notice('relay', null);
     }
 
-    // Schedule what happens as the credential runs out. TURN_RENEW_LEAD_MS
-    // before the expiry, a visible page renews: a soft reconnect, which
+    // Schedule what happens as the credential runs out.
+    //
+    // Unless the server allows renewal (`renew`, the offer's turn_renew), the
+    // session ends at the expiry: the title warns from expiry-60s and the
+    // reload screen comes at the expiry, visible page or not. That is the cap
+    // on how long one relayed session holds the relay, and so on its
+    // bandwidth; it is the default.
+    //
+    // When the server allows it, TURN_RENEW_LEAD_MS before the expiry, a
+    // visible page renews: a soft reconnect, which
     // brings a fresh credential and arms this again. A hidden page keeps
     // looking until the expiry and renews if someone comes back; otherwise it
     // ends as it always has -- the title warns from expiry-60s, the reload
@@ -975,8 +988,10 @@ class RelayMonitor {
         const warn = () => tabTitle.notice('relay', '⚠ Relay ending soon — bitba.ng');
         if (warnAt > 0) {
             this.warnTimer = setTimeout(() => {
-                // A visible page renews before anything ends; no warning.
-                if (this.hooks.ended() || !this.usingRelay || !document.hidden) return;
+                // A visible page that may renew does so before anything
+                // ends; no warning.
+                if (this.hooks.ended() || !this.usingRelay) return;
+                if (this.renew && !document.hidden) return;
                 warn();
             }, warnAt);
         }
@@ -1024,7 +1039,7 @@ class RelayMonitor {
                 ? setTimeout(renewOrEnd, TURN_RENEW_RECHECK_MS)
                 : setTimeout(endNow, Math.max(0, left));
         };
-        if (renewAt > 0) {
+        if (this.renew && renewAt > 0) {
             this.endTimer = setTimeout(renewOrEnd, renewAt);
         } else if (endAt > 0) {
             this.endTimer = setTimeout(endNow, endAt);
@@ -3182,7 +3197,7 @@ class BitBangConnection {
                 return;
             }
         }
-        this.relay.setCredential(msg.ice_servers);
+        this.relay.setCredential(msg.ice_servers, msg.turn_renew);
         this.iceServers = Array.isArray(msg.ice_servers) ? msg.ice_servers : [];
         this.pc = this.createPeerConnection(msg.ice_servers);
 

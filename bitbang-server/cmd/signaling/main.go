@@ -7,6 +7,10 @@
 //	COTURN_SECRET        TURN REST API shared secret
 //	COTURN_TTL           TURN credential lifetime in seconds (default 86400)
 //	TURN_MAX_ACTIVE      Max concurrent clients granted TURN (0 = no cap)
+//	TURN_RENEW           When "true", a page renews a relayed session before
+//	                     its credential expires. Off (default), the session
+//	                     ends at the expiry: COTURN_TTL caps a relayed
+//	                     session's length, and so the relay's bandwidth.
 //	LOG_LEVEL            DEBUG | INFO | WARN | ERROR (default INFO)
 //	STATIC_DIR           Path to web/ asset directory (default ./web)
 //	STATUS_TOKEN         When set, /status needs "Authorization: Bearer <token>"
@@ -150,7 +154,8 @@ func main() {
 		logger.Info("TURN: using coturn",
 			"host", turnProvider.Host(),
 			"ttl_s", cfg.CoturnTTL,
-			"max_active", cfg.TURNMaxActive)
+			"max_active", cfg.TURNMaxActive,
+			"renew", cfg.TURNRenew)
 	} else {
 		logger.Info("TURN: no TURN server configured — devices must provide their own ICE servers")
 	}
@@ -179,6 +184,7 @@ func main() {
 		PingInterval:      60 * time.Second,
 		PongWait:          300 * time.Second,
 		TrustProxyHeaders: cfg.TrustProxyHeaders,
+		TURNRenew:         cfg.TURNRenew,
 		StatusToken:       cfg.StatusToken,
 		Releases:          tracker,
 		Stamps:            stamps,
@@ -281,6 +287,7 @@ type config struct {
 	CoturnSecret      string
 	CoturnTTL         int
 	TURNMaxActive     int
+	TURNRenew         bool
 	LogLevel          slog.Level
 	StaticDir         string
 	TrustProxyHeaders bool
@@ -330,6 +337,7 @@ func loadConfig() config {
 		CoturnSecret:        os.Getenv("COTURN_SECRET"),
 		CoturnTTL:           envOrInt("COTURN_TTL", 86400),
 		TURNMaxActive:       envOrInt("TURN_MAX_ACTIVE", 0),
+		TURNRenew:           strings.EqualFold(os.Getenv("TURN_RENEW"), "true"),
 		LogLevel:            parseLogLevel(envOr("LOG_LEVEL", "INFO")),
 		StaticDir:           staticDir,
 		TrustProxyHeaders:   strings.EqualFold(os.Getenv("TRUST_PROXY_HEADERS"), "true"),

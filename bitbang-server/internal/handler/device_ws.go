@@ -65,6 +65,12 @@ type Deps struct {
 	// itself; otherwise clients can spoof the value.
 	TrustProxyHeaders bool
 
+	// TURNRenew is stamped on every offer as turn_renew: whether the page may
+	// renew a relayed session before its credential expires. Off, a relayed
+	// session ends at the credential's expiry (COTURN_TTL), which is the cap
+	// on how long one session can hold the relay.
+	TURNRenew bool
+
 	// StatusToken, when non-empty, restricts /status to requests bearing
 	// it. Empty leaves /status public, which is what it was before this
 	// existed -- so an operator who sets nothing sees no change.
@@ -306,6 +312,7 @@ func (d *Deps) deviceRelay(conn *registry.DeviceConn) {
 			servers, unavailable := d.iceForClient(conn, env.ClientID, false)
 			offer.ICEServers = servers
 			offer.TURNUnavailable = unavailable
+			offer.TURNRenew = d.TURNRenew
 			// Hand the browser the device's pubkey alongside the SDP so it
 			// can verify hash(pubkey) == uid and encrypt the
 			// bidirectional-verify payload without a separate round trip.

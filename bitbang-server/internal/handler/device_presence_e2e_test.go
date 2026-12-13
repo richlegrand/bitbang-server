@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"fmt"
 	"testing"
 )
 
@@ -212,5 +213,50 @@ func TestAnOfferCarriesTheDeviceChallenge(t *testing.T) {
 	offer := readMsg(t, cli, "offer")
 	if offer["challenge"] != challenge {
 		t.Errorf("challenge = %v, want %s", offer["challenge"], challenge)
+	}
+}
+
+// turn_renew is what lets the page extend a relayed session past its
+// credential, so it must say exactly what TURN_RENEW says -- and be absent by
+// default, since the credential's lifetime is the cap on relay bandwidth.
+func TestAnOfferSaysWhetherTheRelayMayBeRenewed(t *testing.T) {
+	for _, renew := range []bool{false, true} {
+		t.Run(fmt.Sprintf("TURN_RENEW=%v", renew), func(t *testing.T) {
+			srv, deps, teardown := testServer(t)
+			defer teardown()
+			deps.TURNRenew = renew
+
+			uid, pub := newTestIdentity(t)
+			dev := dialWS(t, srv, "/ws/device/"+uid)
+			defer dev.Close()
+			if err := dev.WriteJSON(map[string]any{
+				"type": "register", "protocol": 3, "public_key": pub,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			readMsg(t, dev, "registered")
+
+			cli := dialWS(t, srv, "/ws/client/"+uid)
+			defer cli.Close()
+			if err := cli.WriteJSON(map[string]any{"type": "request"}); err != nil {
+				t.Fatal(err)
+			}
+			req := readMsg(t, dev, "request")
+			clientID, _ := req["client_id"].(string)
+			if err := dev.WriteJSON(map[string]any{
+				"type": "offer", "sdp": "v=0", "client_id": clientID,
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			offer := readMsg(t, cli, "offer")
+			got, present := offer["turn_renew"]
+			if renew && got != true {
+				t.Errorf("turn_renew = %v, want true", got)
+			}
+			if !renew && present {
+				t.Errorf("turn_renew = %v, want it absent", got)
+			}
+		})
 	}
 }
