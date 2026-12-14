@@ -13,6 +13,7 @@ const {
     PulledBody,
     CONSUMED_REPORT_BYTES,
     BUFFERED_BODY_PIECE,
+    readUnstreamableBody,
 } = loadWorker();
 const { UPLOAD_CREDIT } = loadCommon({ location: { hash: '' } });
 
@@ -223,4 +224,25 @@ test('a failed request errors the reader, even one waiting', async () => {
     await settle();
     body.fail('Connection lost');
     await assert.rejects(read, /Connection lost/);
+});
+
+// The buffered path, for a browser with no Request.body. The e2e suite used
+// to cover it through Firefox, until Firefox gained Request.body (it has it
+// by 162).
+test('a request with a body to stream is not read whole', async () => {
+    let read = false;
+    const request = { body: {}, arrayBuffer: async () => { read = true; return new ArrayBuffer(0); } };
+    assert.equal(await readUnstreamableBody(request), null);
+    assert.equal(read, false);
+});
+
+test('without Request.body, the body is read whole, byte for byte', async () => {
+    const bytes = new TextEncoder().encode('sécret-🔑');
+    const request = { arrayBuffer: async () => bytes.buffer.slice(0) };
+    assert.deepEqual(await readUnstreamableBody(request), bytes);
+});
+
+test('a body that cannot be read goes as empty rather than hanging the page', async () => {
+    const request = { arrayBuffer: async () => { throw new TypeError('already used'); } };
+    assert.deepEqual(await readUnstreamableBody(request), new Uint8Array(0));
 });
