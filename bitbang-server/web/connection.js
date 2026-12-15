@@ -2904,6 +2904,16 @@ class BitBangConnection {
 
     async connect() {
         try {
+            // A uid the server would refuse (its uidPattern, in
+            // internal/identity) can only be a mistyped or made-up link:
+            // say so, rather than open a socket the server closes, which
+            // reads as "Could not reach server". Seen with a README's
+            // placeholder QR code, https://bitba.ng/<uid>#<owner code>.
+            if (!/^[A-Za-z0-9_-]{22}$/.test(this.uid || '')) {
+                const err = new Error('bad_link');
+                err.code = 'bad_link';
+                throw err;
+            }
             await this.registerServiceWorker();
             this._printDebug(STATUS.CONNECTING);
             await this.connectWebSocket();
@@ -2921,17 +2931,26 @@ class BitBangConnection {
     userErrorMessage(code) {
         switch (code) {
             case 'device_not_found': return 'Device not found';
+            // A uid that can't be one (bad_link, checked here), or a code
+            // the device doesn't have (bad_code, the device's refusal):
+            // either way the link was mistyped or cut short.
+            case 'bad_link':
+            case 'bad_code': return 'Link isn\'t valid';
+            // The share link, switched off by the device's owner.
+            case 'share_off': return 'Share link is off';
             case 'WebSocket connection failed': return 'Could not reach server';
             case 'Service Worker not supported': return 'This browser is not supported';
             // Registering again didn't help either. Clearing the site's data
             // is what's left, and it's the person's to do.
             case 'worker_stuck': return 'Could not start the page. Clear this browser\'s data for bitba.ng and try again';
             case 'offer_timeout': return 'Device not responding';
-            // The device answered and refused: every session slot is taken.
-            // Worth its own wording because it is the one failure here the
-            // person can actually do something about, and because it used to
-            // arrive as "Device not responding" after a 30 second wait.
-            case 'device_busy': return 'Device is busy: too many viewers connected';
+            // The device answered and refused: every session slot is taken
+            // by someone really connected, since a device makes room by
+            // closing an attempt that stalled before it refuses. Worth its
+            // own wording because it is the one failure here the person can
+            // actually do something about, and because it used to arrive as
+            // "Device not responding" after a 30 second wait.
+            case 'device_busy': return 'This device has as many viewers as it can handle. Try again when someone leaves';
             default: return 'Connection failed';
         }
     }
