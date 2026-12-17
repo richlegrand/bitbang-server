@@ -24,14 +24,14 @@ import (
 // the page degrades to the bare pair input.
 const frontPagePlaceholder = "<!-- FRONT_PAGE -->"
 
-// buildPlaceholder is the literal marker bootstrap.js and sw.js contain
-// where the build stamp is spliced in as they are served.
+// buildPlaceholder is the literal marker the stamped assets (stampedAssets)
+// contain where the build stamp is spliced in as they are served.
 //
-// The stamp is how a page works out whether it is still current. Both
-// files get the same value, so a page whose copy disagrees with the
-// active service worker's is by definition running older code -- which
-// only happens to a tab that has been open across a deploy, since the
-// assets are served no-store and any fresh navigation gets both anew.
+// The stamp is how a page works out whether it is still current. Every
+// stamped file gets the same value, so a page whose copy disagrees with the
+// server's (or with its label worker's) is by definition running older code
+// -- which only happens to a tab that has been open across a deploy, since
+// the assets are served no-store and any fresh navigation gets them anew.
 const buildPlaceholder = "__BB_BUILD__"
 
 // stampedAssets are the files the build stamp is spliced into. Serving
@@ -40,17 +40,16 @@ const buildPlaceholder = "__BB_BUILD__"
 // no-store, so nothing is lost.
 var stampedAssets = map[string]bool{
 	"bootstrap.js": true,
-	"sw.js":        true,
 	// A label origin's worker, start page and connection script (label.go).
 	// Stamped so each can tell when it is behind the server, as bootstrap.js
-	// and sw.js do.
+	// does.
 	"label-sw.js":      true,
 	"label-start.html": true,
 	"connection.js":    true,
 }
 
 // stampInputs are the files whose contents define a build. Every asset
-// the browser runtime is made of belongs here, not just the two that
+// the browser runtime is made of belongs here, not just the ones that
 // carry the stamp: a deploy that changed only a shim would otherwise
 // leave the stamp still and every open tab holding stale code -- which
 // is the whole failure this exists to catch.
@@ -63,7 +62,6 @@ var stampInputs = []string{
 	"bootstrap.js",
 	// Loaded by bitba.ng's page, the connection frame and the label worker.
 	"runtime-common.js",
-	"sw.js",
 	"ws-shim.js",
 	// bitbang.js, the panels, the renderers and the settings, console and OTA
 	// pages are the device's, served by its firmware (2026-11-23), and are no
@@ -121,8 +119,8 @@ var stampMaxAge = 5 * time.Second
 // lifetime and asset lifetime are the same thing. Where that holds it is
 // true. Where it does not, the result is the worst available kind of
 // wrong: serveStamped reads its bytes per request, so a web/ changed in
-// place serves the new bootstrap.js carrying the old stamp, and serves an
-// sw.js byte-identical to the one the browser already has. No worker
+// place serves the new bootstrap.js carrying the old stamp, and serves a
+// label-sw.js byte-identical to the one the browser already has. No worker
 // installs, nothing turns over, and the page ends up running new code
 // against an old worker with both halves agreeing they are the same
 // build. reloadIfStale compares them, finds them equal, and does nothing.
@@ -234,7 +232,6 @@ func serveStampedAs(w http.ResponseWriter, staticDir, name, stamp, contentType s
 // Anything else returns 404. A new browser-runtime asset has to be added here
 // or it 404s at load time with no other symptom.
 var allowedBitbangAssets = map[string]bool{
-	"sw.js":        true,
 	"bootstrap.js": true,
 	// What bitba.ng's page shares with a label host's (labelAssets has it
 	// too), loaded by bootstrap.html before bootstrap.js.
@@ -279,10 +276,8 @@ type PluginFiles interface {
 // the .html entries above and the plugins' pages, without the extension, which
 // is the spelling someone types after the '*' in /*settings.
 //
-// It is derived rather than declared so that adding a shell is the only step.
-// sw.js used to keep its own copy of these three names and gate on it; that
-// list refused nothing this one does not, and it was the copy that went stale
-// when config.html was renamed. The service worker now asks for <name>.html and
+// It is derived rather than declared so that adding a shell is the only step,
+// and so there is no second list to go stale. A worker asks for <name>.html and
 // reports whatever comes back, so this is the only authority.
 func metaPageNames(plugins PluginFiles) []string {
 	var out []string
@@ -374,11 +369,7 @@ func Static(stamps *StampCache, frontPagePath string, plugins PluginFiles) http.
 				serveFile(w, r, staticDir, name, ct, false)
 				return
 			}
-			// Top-level .js files served with no-cache; sw.js gets the
-			// Service-Worker-Allowed header so it can claim the root scope.
-			if name == "sw.js" {
-				w.Header().Set("Service-Worker-Allowed", "/")
-			}
+			// Top-level .js files served with no-cache.
 			if stampedAssets[name] {
 				serveStamped(w, staticDir, name, stamps.Current())
 				return

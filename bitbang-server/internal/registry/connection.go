@@ -97,11 +97,10 @@ type ClientConn struct {
 	// ForceRelay reflects the !relay fragment flag from the browser, captured
 	// when the client sent its "request" message (or its pair_init). Under
 	// single-phase ICE the server stamps TURN credentials on the offer either
-	// way, so here it is only logged. A "request" goes on to the device
-	// whole, force_relay included, and the device skips its relay-nomination
-	// grace for a connector that gathers relay candidates only. A pairing
-	// connector's pair_init does not: the device gets a PairRequest, which
-	// has no force_relay.
+	// way, so here it is only logged. The device gets it too, on the
+	// forwarded "request" or on the PairRequest's force_relay, and skips its
+	// relay-nomination grace for a connector that gathers relay candidates
+	// only.
 	ForceRelay bool
 
 	writeMu sync.Mutex

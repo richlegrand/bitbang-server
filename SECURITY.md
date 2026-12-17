@@ -15,7 +15,7 @@ Useful to include, though a partial report is far better than none:
 
 - What an attacker gains, and what they need to already have
 - Affected version or commit, or the date you fetched a served asset such as
-  `bootstrap.js` or `sw.js`
+  `bootstrap.js` or `connection.js`
 - Steps to reproduce, or a proof of concept
 - Any suggested fix
 

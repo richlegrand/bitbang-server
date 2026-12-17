@@ -61,9 +61,9 @@ func LabelHost(host string) (parent string, ok bool) {
 }
 
 // labelAssets are what a label host serves at /__bitbang__/<name>, besides the
-// plugins' files. Not sw.js or bootstrap.js: those are bitba.ng's own page,
-// which keeps the access code. The label origin gets the connection half
-// only, which has nothing to connect with until that page sends a proof.
+// plugins' files. Not bootstrap.js: that is bitba.ng's own page, which keeps
+// the access code. The label origin gets the connection half only, which has
+// nothing to connect with until that page sends a proof.
 var labelAssets = map[string]bool{
 	"connection.js":     true, // the connection frame's script, loaded by the start page
 	"runtime-common.js": true, // loaded before it, and by label-sw.js; bitba.ng serves it too

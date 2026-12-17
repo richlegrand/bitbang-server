@@ -92,7 +92,7 @@ func TestLabelServesOnlyItsOwnFiles(t *testing.T) {
 
 	// Never the parent page's own runtime, and never the device's UI files,
 	// which the device serves itself (2026-11-23).
-	for _, name := range []string{"sw.js", "bootstrap.js", "xhr-shim.js", "nope.js", "a/b.js",
+	for _, name := range []string{"bootstrap.js", "xhr-shim.js", "nope.js", "a/b.js",
 		"bitbang.js", "stream-shim.js", "render-mjpeg.js", "panel-fold.js"} {
 		rec := labelGet(t, h, http.MethodGet, host, "/__bitbang__/"+name)
 		if rec.Code != http.StatusNotFound {

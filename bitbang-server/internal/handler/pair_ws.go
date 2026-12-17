@@ -172,8 +172,17 @@ func (d *Deps) PairWS(w http.ResponseWriter, r *http.Request) {
 	// never server-managed TURN — the device side never allocates a
 	// relay. Without this the listener gathers host candidates only and
 	// is unreachable from anything off its LAN.
+	//
+	// force_relay goes on to the device as it does on a Request, so a
+	// relay-only connector doesn't wait out the device's relay grace.
 	stun, _ := d.iceForClient(device, clientID, true)
-	pr := wire.PairRequest{Type: "pair_request", ClientID: clientID, RemoteIP: ip, ICEServers: stun}
+	pr := wire.PairRequest{
+		Type:       "pair_request",
+		ClientID:   clientID,
+		RemoteIP:   ip,
+		ICEServers: stun,
+		ForceRelay: init.ForceRelay,
+	}
 	if err := device.SendJSON(pr); err != nil {
 		_ = sendJSON(ws, wire.NewError(wire.ErrDeviceNotFound, "Device not found"))
 		return

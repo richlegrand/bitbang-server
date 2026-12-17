@@ -175,6 +175,9 @@ func TestCodeExchange_Roundtrip(t *testing.T) {
 	if clientID == "" {
 		t.Errorf("pair_request missing client_id")
 	}
+	if _, has := pr["force_relay"]; has {
+		t.Errorf("pair_request carries force_relay for a connector that didn't ask (got %v)", pr["force_relay"])
+	}
 
 	// Close device; the code should be released so the count drops.
 	device.Close()
@@ -195,7 +198,9 @@ func TestCodeExchange_Roundtrip(t *testing.T) {
 // server must stamp phase-1 STUN onto pair_request so the listener gathers
 // srflx candidates. Without it the listener has host candidates only and is
 // unreachable from anything off its LAN. The entry must be STUN-only — the
-// device side never receives server-managed TURN credentials.
+// device side never receives server-managed TURN credentials, even when the
+// connector forces relay. The connector's force_relay must reach the device,
+// which reads it to skip its relay-nomination grace.
 func TestCodeExchange_PairRequestCarriesSTUN(t *testing.T) {
 	srv, _, td := serveWithTURN(t, turn.NewCoturn("turn.example.com", "secret", 3600, 0))
 	defer td()
@@ -211,10 +216,13 @@ func TestCodeExchange_PairRequestCarriesSTUN(t *testing.T) {
 
 	conn := dialWS(t, srv, "/ws/pair")
 	defer conn.Close()
-	writeJSON(t, conn, wire.PairInit{Type: "pair_init", Code: code})
+	writeJSON(t, conn, wire.PairInit{Type: "pair_init", Code: code, ForceRelay: true})
 	_ = readMsg(t, conn, "pair_routed")
 
 	pr := readMsg(t, device, "pair_request")
+	if fr, _ := pr["force_relay"].(bool); !fr {
+		t.Errorf("pair_request force_relay = %v, want true", pr["force_relay"])
+	}
 	servers, ok := pr["ice_servers"].([]any)
 	if !ok || len(servers) == 0 {
 		t.Fatalf("pair_request missing ice_servers (got %v)", pr["ice_servers"])

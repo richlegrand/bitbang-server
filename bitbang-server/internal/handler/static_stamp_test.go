@@ -38,7 +38,6 @@ func stampDir(t *testing.T) string {
 	files := map[string]string{
 		"bootstrap.html":     "<html><!-- FRONT_PAGE --></html>",
 		"bootstrap.js":       "const BUILD = '" + buildPlaceholder + "';\n",
-		"sw.js":              "const BUILD = '" + buildPlaceholder + "';\n",
 		"runtime-common.js":  "// runtime common\n",
 		"ws-shim.js":         "// ws shim\n",
 		"stream-shim.js":     "// stream shim\n",
@@ -93,7 +92,6 @@ func TestStampedAssetsCarryNoPlaceholder(t *testing.T) {
 	dir := stampDir(t)
 	for _, path := range []string{
 		"/__bitbang__/bootstrap.js",
-		"/__bitbang__/sw.js",
 		"/bootstrap.js", // the legacy top-level route stamps too
 	} {
 		t.Run(path, func(t *testing.T) {
@@ -108,14 +106,19 @@ func TestStampedAssetsCarryNoPlaceholder(t *testing.T) {
 	}
 }
 
-// Both files must report the same value or a current page would think
-// itself stale and reload on every load.
+// bitba.ng's page and a label host's runtime must report the same value or a
+// current page would think itself stale and reload on every load.
 func TestStampIsIdenticalAcrossAssets(t *testing.T) {
 	dir := stampDir(t)
+	reg := loadPlugins(t, dir)
+	stamps := NewStampCache(dir, reg.Files()...)
 	js := serveAsset(t, dir, "/__bitbang__/bootstrap.js").Body.String()
-	sw := serveAsset(t, dir, "/__bitbang__/sw.js").Body.String()
-	if js != sw {
-		t.Errorf("bootstrap.js %q != sw.js %q", js, sw)
+	const host = "abcdefghijklmnop.test.bitba.ng"
+	for _, name := range []string{"label-sw.js", "connection.js"} {
+		got := labelGet(t, Label(stamps, reg), http.MethodGet, host, "/__bitbang__/"+name).Body.String()
+		if js != got {
+			t.Errorf("bootstrap.js %q != %s %q", js, name, got)
+		}
 	}
 	if strings.TrimSpace(js) == "const BUILD = '';" {
 		t.Error("stamp is empty")
@@ -187,7 +190,6 @@ func TestStampedAssetsAreNotCacheable(t *testing.T) {
 	dir := stampDir(t)
 	for _, path := range []string{
 		"/__bitbang__/bootstrap.js",
-		"/__bitbang__/sw.js",
 		"/__bitbang__/ws-shim.js",
 		"/bootstrap.js",
 	} {
@@ -287,9 +289,8 @@ func TestMetaPageShellIsServed(t *testing.T) {
 	if w := serveAsset(t, dir, "/__bitbang__/console-panel.js"); w.Code != http.StatusOK {
 		t.Fatalf("console-panel.js: got %d, want 200", w.Code)
 	}
-	// Not in the whitelist. This is now the only thing that refuses it: sw.js
-	// used to keep its own copy of the meta-page names and check first, and that
-	// copy is what went stale when config.html was renamed.
+	// Not in the whitelist, and nothing else refuses it: no worker keeps its own
+	// copy of the meta-page names.
 	if w := serveAsset(t, dir, "/__bitbang__/nope.html"); w.Code != http.StatusNotFound {
 		t.Errorf("nope.html: got %d, want 404", w.Code)
 	}
@@ -335,7 +336,7 @@ func TestUnknownMetaPageNamesTheRealOnes(t *testing.T) {
 	}
 }
 
-// metaPageNames has to agree with what sw.js will ask for. The worker builds the
+// metaPageNames has to agree with what a worker will ask for. It builds the
 // filename by appending .html to the name in the URL, so every servable shell
 // must be exactly <name>.html -- anything else is a page reachable by no URL, or
 // a name in this list that resolves to nothing.
@@ -350,7 +351,7 @@ func TestMetaPageNamesRoundTripThroughTheWorkersRule(t *testing.T) {
 		if !allowedBitbangAssets[n+".html"] && !fromPlugin {
 			t.Errorf("metaPageNames has %q but %s.html is not servable", n, n)
 		}
-		// The URL pattern in sw.js is [A-Za-z0-9_-]+. A name outside it is
+		// The worker's URL pattern is [A-Za-z0-9_-]+. A name outside it is
 		// unreachable however the server feels about it.
 		for _, c := range n {
 			ok := c == '-' || c == '_' ||
@@ -384,16 +385,17 @@ func recheckEveryTime(t *testing.T) {
 	t.Cleanup(func() { stampMaxAge = was })
 }
 
-// stampOf serves sw.js through one handler and returns the spliced value,
-// so a test can ask the same handler twice and see whether it moved.
+// stampOf serves bootstrap.js through one handler and returns the spliced
+// value, so a test can ask the same handler twice and see whether it moved.
+// bootstrap.js is what deploy/upload_* curl for the same reason.
 func stampOf(t *testing.T, h http.HandlerFunc) string {
 	t.Helper()
-	r := httptest.NewRequest(http.MethodGet, "/__bitbang__/sw.js", nil)
+	r := httptest.NewRequest(http.MethodGet, "/__bitbang__/bootstrap.js", nil)
 	w := httptest.NewRecorder()
 	h(w, r)
 	m := regexp.MustCompile(`BUILD = '([^']*)'`).FindStringSubmatch(w.Body.String())
 	if m == nil {
-		t.Fatalf("no stamp in sw.js: %q", w.Body.String())
+		t.Fatalf("no stamp in bootstrap.js: %q", w.Body.String())
 	}
 	return m[1]
 }
@@ -403,8 +405,8 @@ func stampOf(t *testing.T, h http.HandlerFunc) string {
 //
 // The stamp used to be taken once, when the handler was built. Asset bytes
 // are read per request. So a web/ that changed without the process
-// restarting served the new bootstrap.js carrying the old stamp, and an
-// sw.js byte-identical to the one the browser already had -- no worker
+// restarting served the new bootstrap.js carrying the old stamp, and a
+// label-sw.js byte-identical to the one the browser already had -- no worker
 // installed, nothing turned over, and the page ran new code against an old
 // worker with both halves agreeing on the build. reloadIfStale compared
 // them, found them equal, and did nothing.

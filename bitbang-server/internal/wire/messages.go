@@ -251,11 +251,16 @@ type PairRouted struct {
 // through NAT — not just on the same LAN. It is STUN-only (the device side
 // never gets server-managed TURN; relay allocation is connector-side), so
 // it is free and never capacity-gated.
+//
+// ForceRelay carries the connector's pair_init force_relay through, the
+// same flag a Request carries, so the device skips its relay-nomination
+// grace for a connector that gathers relay candidates only.
 type PairRequest struct {
 	Type       string      `json:"type"` // "pair_request"
 	ClientID   string      `json:"client_id"`
 	RemoteIP   string      `json:"remote_ip,omitempty"`
 	ICEServers []ICEServer `json:"ice_servers,omitempty"`
+	ForceRelay bool        `json:"force_relay,omitempty"`
 }
 
 // DeviceUp tells an attached client that a device has registered for its
@@ -286,14 +291,14 @@ type DeviceUp struct {
 }
 
 // BuildStamp tells a client which build of the browser runtime this server
-// is serving: the same value spliced into bootstrap.js and sw.js as they are
-// served.
+// is serving: the same value spliced into bootstrap.js and the label host's
+// assets as they are served.
 //
 // Sent when a client socket connects and again whenever the value moves. A
 // page compares it with the stamp it was loaded with, and a difference means
 // the page is running code the server no longer serves -- so it offers a
-// reload. Without this an open tab only found out on its next load, or when a
-// thirty-minute poll next fetched sw.js.
+// reload. Without this an open tab only finds out on its next load, or when a
+// thirty-minute poll next fetches label-sw.js.
 //
 // Connecting counts, not just changing, because of how deploys usually
 // happen: the server restarts, every client socket drops, and the browser

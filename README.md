@@ -38,7 +38,7 @@ bitbang-server/            ← repo root (this README)
 │   │   ├── releases/      newest published version of each bitBang project
 │   │   ├── plugin/        features that aren't signaling
 │   │   └── ratelimit/     the seam for future rate limiting
-│   ├── web/               browser assets (bootstrap.js, sw.js, shims)
+│   ├── web/               browser assets (bootstrap.js, label-sw.js, shims)
 │   └── deploy/            systemd units, env templates, upload scripts
 └── server_instructions.md  nginx + TLS + DNS setup
 ```
