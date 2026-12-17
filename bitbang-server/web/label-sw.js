@@ -36,9 +36,9 @@ const BUILD = '__BB_BUILD__';
 
 console.log('[label-sw] booted', BUILD);
 
-// What this worker shares with the connection frame (UPLOAD_CREDIT). At the
-// top, as importScripts has to be: a worker can only import while it first
-// runs.
+// What this worker shares with the connection frame (UPLOAD_CREDIT,
+// REQUEST_TIMEOUT_MS, askPort). At the top, as importScripts has to be: a
+// worker can only import while it first runs.
 importScripts('/__bitbang__/runtime-common.js');
 
 self.addEventListener('install', () => self.skipWaiting());
@@ -50,66 +50,6 @@ const PARENT_HOST = self.location.host.slice(self.location.host.indexOf('.') + 1
 
 // The connection frame's document. Never a device path.
 const START_PATH = '/__bb/start';
-
-// -- Persisted maps ----------------------------------------------------------
-//
-// A Map kept in the Cache API, so SW idle-termination (Chrome ~30s) doesn't
-// lose it. Here only the cookie jar uses one; the helper is sw.js's, kept
-// whole because its ordering rules are subtle and already right.
-//
-// Every save writes a FULL snapshot, so two saves landing out of order would
-// revert the whole table, not just lose one entry. So the writes are chained,
-// each taking its snapshot when its turn comes: the last write is of the
-// latest table, never an older one.
-//
-// The chain starts behind the load. Nothing stops a save while the map is
-// still loading -- rememberClientSession doesn't wait, and on a cold start it
-// is often first -- and a snapshot taken then would write a table missing
-// everything persisted. For the same reason the load doesn't overwrite an
-// entry set while it ran: that entry is newer than the persisted one.
-//
-// revive and forSave are per entry, and return undefined to drop it. Pruning
-// stays with the callers: what to evict is a judgment about what entries
-// mean, and it differs in kind between the three.
-//
-// save returns the write, for keepAlive() -- an unawaited cache.put is dropped
-// outright if the SW is terminated first.
-function persistedMap(cacheName, key, { revive = (v) => v, forSave = (v) => v } = {}) {
-    const map = new Map();
-    const ready = (async () => {
-        try {
-            const cache = await caches.open(cacheName);
-            const resp = await cache.match(key);
-            if (!resp) return;
-            const data = await resp.json();
-            if (!data || typeof data !== 'object') return;
-            for (const [k, v] of Object.entries(data)) {
-                if (map.has(k)) continue;
-                const entry = revive(v);
-                if (entry !== undefined) map.set(k, entry);
-            }
-        } catch (e) {}
-    })();
-    function snapshot() {
-        const data = {};
-        for (const [k, v] of map) {
-            const entry = forSave(v);
-            if (entry !== undefined) data[k] = entry;
-        }
-        return JSON.stringify(data);
-    }
-    let chain = ready;
-    function save() {
-        chain = chain
-            .then(() => caches.open(cacheName))
-            .then(cache => cache.put(key, new Response(snapshot(), {
-                headers: { 'Content-Type': 'application/json' },
-            })))
-            .catch(() => {});
-        return chain;
-    }
-    return { map, ready, save };
-}
 
 // -- Messages from pages -------------------------------------------------------
 //
@@ -144,12 +84,6 @@ const KEEPALIVE_HOLD_MS = 25000;
 // worker that restarts forgets them, which costs a debug log or the
 // !nocookiejar flag until the next page load, nothing more.
 let config = { debug: false, noCookieJar: false };
-
-// The cookie jar's one partition. The jar used to be keyed by uid:target,
-// one partition per device, because every device shared bitba.ng's origin;
-// this origin is one device's, so the browser does the partitioning. The key
-// stays, constant, because the shim's broadcast listener filters on it.
-const JAR_KEY = 'device';
 
 self.addEventListener('message', async (event) => {
     const type = event.data?.type;
@@ -216,20 +150,50 @@ const BUFFERED_BODY_PIECE = 256 * 1024;
 
 // -- Cookie jar (persisted to Cache API) -------------------------------------
 
-// JAR_KEY -> [cookie], one partition: this origin is one device's. Loaded on
-// worker startup; cookieJarReady is awaited before a request is sent, so the
-// first one carries its cookies.
+// One list of cookies: this origin is one device's, so the browser does the
+// partitioning. Kept in the Cache API, so SW idle-termination (Chrome ~30s)
+// doesn't lose it. Loaded on worker startup; cookieJarReady is awaited before
+// a request is sent, so the first one carries its cookies.
 //
 // Data only, in storage every script here can read and write
 // (device-origins.md, "Cookies"): HttpOnly keeps a cookie out of the
 // document.cookie mirror, but not out of reach of device script. What reaches
 // the page from here goes through jsonForScript.
-const {
-    map: cookieJar, ready: cookieJarReady, save: saveCookieJar,
-} = persistedMap('bitbang-cookies', '/__bitbang__/cookie-jar', {
-    revive: reviveCookies,
-    forSave: unexpiredCookies,
-});
+const JAR_CACHE = 'bitbang-cookies';
+const JAR_URL = '/__bitbang__/cookie-jar';
+
+let cookieJar = [];
+
+// The load doesn't overwrite a cookie set while it ran: that one is newer
+// than its persisted copy.
+const cookieJarReady = (async () => {
+    try {
+        const resp = await (await caches.open(JAR_CACHE)).match(JAR_URL);
+        if (!resp) return;
+        const stored = reviveCookies(await resp.json()) || [];
+        const newer = (c) => cookieJar.some(n => n.name === c.name && n.path === c.path);
+        cookieJar = stored.filter(c => !newer(c)).concat(cookieJar);
+    } catch (e) {}
+})();
+
+// Every save writes the whole jar, so two saves landing out of order would
+// revert it. So the writes are chained, each taking its snapshot when its
+// turn comes: the last write is of the latest jar, never an older one. The
+// chain starts behind the load, since a snapshot taken while it runs would
+// be missing everything persisted.
+//
+// Returns the write, for keepAlive(): an unawaited cache.put is dropped
+// outright if the SW is terminated first.
+let jarSaveChain = cookieJarReady;
+function saveCookieJar() {
+    jarSaveChain = jarSaveChain
+        .then(() => caches.open(JAR_CACHE))
+        .then(cache => cache.put(JAR_URL, new Response(
+            JSON.stringify(unexpiredCookies(cookieJar) || []),
+            { headers: { 'Content-Type': 'application/json' } })))
+        .catch(() => {});
+    return jarSaveChain;
+}
 
 // A bound on the jar. Without one it only ever grew: entries leave when a
 // cookie's own expiry passes, and a session cookie (expires === null) has
@@ -237,9 +201,8 @@ const {
 const MAX_JAR_COOKIES = 500;
 
 function pruneCookieJar() {
-    const jar = cookieJar.get(JAR_KEY);
-    if (!jar || jar.length <= MAX_JAR_COOKIES) return false;
-    jar.splice(0, jar.length - MAX_JAR_COOKIES);
+    if (cookieJar.length <= MAX_JAR_COOKIES) return false;
+    cookieJar.splice(0, cookieJar.length - MAX_JAR_COOKIES);
     return true;
 }
 
@@ -255,28 +218,18 @@ function pruneCookieJar() {
 // refresh is a page going away and a new one starting, and dropping then
 // would log people out on every reload.
 function dropSessionCookies() {
-    let changed = false;
-    for (const [key, cookies] of [...cookieJar]) {
-        const keep = cookies.filter(c => c.expires !== null);
-        if (keep.length === cookies.length) continue;
-        changed = true;
-        if (keep.length > 0) {
-            cookieJar.set(key, keep);
-        } else {
-            cookieJar.delete(key);
-        }
-    }
-    return changed;
+    const keep = cookieJar.filter(c => c.expires !== null);
+    if (keep.length === cookieJar.length) return false;
+    cookieJar = keep;
+    return true;
 }
 
-// One partition as it comes out of the cache, normalized rather than trusted.
-//
-// The persisted shape has already changed once (httpOnly was added), and a
-// partial or corrupt write is possible. Without this, a non-array value makes
-// every later jar.filter/findIndex throw -- inside the response handler,
-// where an uncaught throw can leave the request promise unsettled and hang
-// the fetch. One bad entry would break cookies permanently until the user
-// cleared site data.
+// The jar as it comes out of the cache, normalized rather than trusted: any
+// script here can write it, and a partial or corrupt write is possible.
+// Without this, a non-array value makes every later jar.filter/findIndex
+// throw -- inside the response handler, where an uncaught throw can leave the
+// request promise unsettled and hang the fetch. One bad entry would break
+// cookies permanently until the user cleared site data.
 function reviveCookies(cookies) {
     if (!Array.isArray(cookies)) return undefined;
     const clean = [];
@@ -295,7 +248,7 @@ function reviveCookies(cookies) {
     return unexpiredCookies(clean);
 }
 
-// One partition without its expired cookies; undefined if that leaves none.
+// Cookies without the expired ones; undefined if that leaves none.
 function unexpiredCookies(cookies) {
     const now = Date.now();
     const valid = cookies.filter(c => c.expires === null || c.expires > now);
@@ -332,6 +285,9 @@ function keepAlive(event, promise) {
 // does not self-heal across reloads.
 const MAX_COOKIE_LIFETIME_MS = 400 * 24 * 60 * 60 * 1000;
 
+// device-shim.js's shadowSet and shadowGet repeat these rules (and
+// storeCookies' and getCookieHeader's) for the document.cookie mirror, since
+// a device page can't load this file. Keep the two in step.
 function parseCookie(setCookieStr) {
     const parts = setCookieStr.split(';').map(p => p.trim());
     const [nameValue, ...attrs] = parts;
@@ -413,9 +369,6 @@ function parseCookie(setCookieStr) {
 // write, turning a protected session token into a JS-readable one. For a
 // proxied app that means XSS could exfiltrate a session it could not have
 // touched on the origin site.
-//
-// Note: jars persisted before this flag existed have httpOnly === undefined
-// (falsy), so their cookies keep mirroring until the app re-issues them.
 function isMirrorable(cookie) {
     return !cookie.httpOnly;
 }
@@ -428,7 +381,7 @@ function isMirrorable(cookie) {
 // without it every mirrored cookie would be a session one.
 function mirrorStrings() {
     const now = Date.now();
-    return (cookieJar.get(JAR_KEY) || [])
+    return cookieJar
         .filter(c => (c.expires === null || c.expires > now) && isMirrorable(c))
         .map(c => c.name + '=' + c.value + ';path=' + c.path
             + (c.expires !== null ? ';expires=' + new Date(c.expires).toUTCString() : ''));
@@ -465,9 +418,7 @@ function storeCookies(setCookieHeaders) {
     if (!setCookieHeaders) return Promise.resolve();
     const headers = Array.isArray(setCookieHeaders) ? setCookieHeaders : [setCookieHeaders];
 
-    if (!cookieJar.has(JAR_KEY)) cookieJar.set(JAR_KEY, []);
-    const jar = cookieJar.get(JAR_KEY);
-
+    const jar = cookieJar;
     for (const h of headers) {
         const cookie = parseCookie(h);
         if (!cookie) continue;
@@ -486,8 +437,8 @@ function storeCookies(setCookieHeaders) {
 }
 
 function getCookieHeader(requestPath) {
-    const jar = cookieJar.get(JAR_KEY);
-    if (!jar || jar.length === 0) return null;
+    const jar = cookieJar;
+    if (jar.length === 0) return null;
 
     const now = Date.now();
     const valid = jar.filter(c => {
@@ -693,23 +644,10 @@ async function pickConnection() {
 // device's UI build from 'ready' (null if the device reported none). A frame
 // that doesn't answer -- a content frame that loaded the start page and did
 // not start, or one mid-reload -- counts as neither.
-function askState(client) {
-    return new Promise((resolve) => {
-        const none = { connected: false, ui: null };
-        const ch = new MessageChannel();
-        const timer = setTimeout(() => resolve(none), 300);
-        ch.port1.onmessage = (e) => {
-            clearTimeout(timer);
-            const ui = e.data?.ui;
-            resolve({ connected: !!e.data?.connected, ui: typeof ui === 'string' && ui ? ui : null });
-        };
-        try {
-            client.postMessage({ type: 'connection_state' }, [ch.port2]);
-        } catch {
-            clearTimeout(timer);
-            resolve(none);
-        }
-    });
+async function askState(client) {
+    const state = await askPort(client, { type: 'connection_state' }, 300, null);
+    const ui = state?.ui;
+    return { connected: !!state?.connected, ui: typeof ui === 'string' && ui ? ui : null };
 }
 
 // The connection to use and its device's UI build. Asked per request, not
@@ -805,13 +743,10 @@ function headerValue(headers, name) {
     return Array.isArray(v) ? v.join(', ') : String(v ?? '');
 }
 
-/**
- * Proxy a request through a connection frame's data channel. The path is the
- * device's own; connection.js puts a proxied app's target back on.
- */
 // Hand a request to a connection frame, which sends it over its data channel,
 // and build the response from what comes back on a MessageChannel port. The
-// pieces, in the order a request meets them, are below this function:
+// path is the device's own; connection.js puts a proxied app's target back
+// on. The pieces, in the order a request meets them, are below this function:
 //   readUnstreamableBody   a body this browser can't stream, read whole
 //   deviceRequestHeaders   the request's headers, with the jar's cookies
 //   UploadCredit, sendBody the body, as fast as connection.js allows
@@ -869,7 +804,7 @@ async function proxyToDevice(event, picked = null) {
         if (!hasBody) {
             timeout = setTimeout(() => {
                 if (!resolved) resolve(new Response('bitBang: request timeout', { status: 504 }));
-            }, 30000);
+            }, REQUEST_TIMEOUT_MS);
         }
 
         port.onmessage = (msg) => {
@@ -1079,7 +1014,7 @@ function keepSetCookies(event, headers) {
     // section of device-shim.js. When it went through that one, every cookie
     // here came back without its expiry.
     const bc = new BroadcastChannel('bitbang-cookies');
-    bc.postMessage({ jarKey: JAR_KEY, cookies: mirrorStrings() });
+    bc.postMessage({ cookies: mirrorStrings() });
     bc.close();
 }
 
@@ -1104,7 +1039,7 @@ function pagePreamble() {
         ? '<script src="https://cdn.jsdelivr.net/npm/eruda@3.4.3/eruda.js" integrity="sha384-weDBY9jeIj4NqaiZF9f6PMAMMY4lIu+0CAI+TjBIE73RctCQOxDoEHltYnstRszI" crossorigin="anonymous" onload="eruda.init();eruda.position({x:innerWidth-60,y:innerHeight-60})"></script>'
         : '';
     return '<!DOCTYPE html>'
-        + `<script>window.__bbJarKey=${jsonForScript(JAR_KEY)};window.__bbDebug=${!!config.debug};window.__bbCookies=${jsonForScript(cookieSync)};</script>`
+        + `<script>window.__bbDebug=${!!config.debug};window.__bbCookies=${jsonForScript(cookieSync)};</script>`
         + eruda
         + '<script src="/__bitbang__/device-shim.js"></script>'
         + '<script src="/__bitbang__/ws-shim.js"></script>';

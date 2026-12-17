@@ -68,6 +68,13 @@ function parseUrlFlags() {
     return parseFragment(self.location.hash).flags;
 }
 
+// The ICE diagnostic flags: !norelay (host candidates only) and !relay (relay
+// candidates only). They exclude each other, and norelay wins if both are set.
+function relayFlags(flags) {
+    const noRelay = !!flags.norelay;
+    return { noRelay, forceRelay: !!flags.relay && !noRelay };
+}
+
 // A device URL, '' or '/path?query#hash', in its three parts. The path is
 // '/' when there is none.
 function splitDeviceURL(rest) {
@@ -123,7 +130,58 @@ class CandidateQueue {
     }
 }
 
+// -- Frames --------------------------------------------------------------------
+
+// The connection frame's sandbox (bootstrap.js) and the content frame's
+// inside it (connection.js). No allow-top-navigation, so a device page that
+// tries to bust out of its frame can't take the tab. allow-same-origin keeps
+// each frame in its own origin, the label's, which is what lets it register
+// its worker and keep the device's cookies; it gains nothing over bitba.ng's
+// page. Popups are allowed so a download or a link in a new tab still works
+// where device-shim.js doesn't catch it.
+const FRAME_SANDBOX = 'allow-scripts allow-forms allow-same-origin allow-popups allow-modals allow-downloads';
+
+// What the device's pages may use. A cross-origin frame gets only what its
+// allow= lists, and a frame inside it only what it had, so both frames list
+// the same.
+const FRAME_ALLOW = 'autoplay; fullscreen; clipboard-read; clipboard-write; picture-in-picture; camera; microphone';
+
+// The largest tab icon, as a data: URL, that the connection frame sends up
+// and bitba.ng's page takes. Larger than any tab icon needs; a device that
+// serves a bigger one keeps bitba.ng's.
+const MAX_ICON_DATA_URL = 256 * 1024;
+
+// -- Messages ------------------------------------------------------------------
+
+// Post msg to target (a worker, a client) with a MessageChannel port for the
+// answer, and resolve with the answer's data, or with fallback if there is no
+// target, the post fails, or nothing answers within timeoutMs. A port works
+// before the worker controls the page. ws-shim.js has its own copy, since a
+// device page can't load this file.
+function askPort(target, msg, timeoutMs, fallback) {
+    if (!target) return Promise.resolve(fallback);
+    return new Promise((resolve) => {
+        const ch = new MessageChannel();
+        const timer = setTimeout(() => resolve(fallback), timeoutMs);
+        ch.port1.onmessage = (e) => {
+            clearTimeout(timer);
+            resolve(e.data);
+        };
+        try {
+            target.postMessage(msg, [ch.port2]);
+        } catch {
+            clearTimeout(timer);
+            resolve(fallback);
+        }
+    });
+}
+
 // -- Between the label worker and the connection frame -----------------------
+
+// How long a proxied request waits for the device's response headers before
+// it fails, in the connection frame (ProxyRequests.start) and, for a request
+// with no body, in the label worker too (proxyToDevice).
+const REQUEST_TIMEOUT_MS = 30000;
 
 // How much of a request body the worker may hand the connection frame beyond
 // what the frame has sent on to the device. Both start with it; the frame

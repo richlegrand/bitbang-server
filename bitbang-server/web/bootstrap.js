@@ -26,9 +26,10 @@
 // handler.buildStamp).
 const BUILD = '__BB_BUILD__';
 
-// The fragment's grammar and its parser (parseFragment, parseUrlFlags),
-// extractDTLSFingerprint and CandidateQueue are in runtime-common.js, which
-// bootstrap.html loads first.
+// The fragment's grammar and its parser (parseFragment, parseUrlFlags,
+// relayFlags), extractDTLSFingerprint, CandidateQueue and the frame constants
+// (FRAME_SANDBOX, FRAME_ALLOW, MAX_ICON_DATA_URL) are in runtime-common.js,
+// which bootstrap.html loads first.
 
 // --- Bidirectional verify helpers ----------------------------------------
 //
@@ -148,8 +149,8 @@ async function encryptVerifyPayload(pubkey, fingerprint, nonceBytes, code, chall
     return bytesToBase64(new Uint8Array(ciphertext));
 }
 
-// sha256Base64 returns base64(sha256(bytes)) — matches the format the device
-// emits in the verify_nonce_hash control frame.
+// sha256Base64 returns base64(sha256(bytes)): the format the device emits in
+// the verify_nonce_hash control frame, and pairing's commitment to its nonce.
 async function sha256Base64(bytes) {
     const hash = await crypto.subtle.digest('SHA-256', bytes);
     return bytesToBase64(new Uint8Array(hash));
@@ -177,12 +178,6 @@ const PAIR_CODE_RE = /^\d{6}$/;
 const PAIR_NONCE_LEN = 32;
 
 function pairNonce() { return crypto.getRandomValues(new Uint8Array(PAIR_NONCE_LEN)); }
-
-// base64(SHA-256(nonce)) — the connector's hiding+binding commitment.
-async function pairCommitment(nonce) {
-    const h = await crypto.subtle.digest('SHA-256', nonce);
-    return bytesToBase64(new Uint8Array(h));
-}
 
 // The 6-digit SAS. rc/rd are Uint8Array(32); localFp/remoteFp are the SDP
 // fingerprint strings.
@@ -301,8 +296,7 @@ const pairUI = {
 class PairingFlow {
     constructor(code) {
         this.code = code;
-        const flags = parseUrlFlags();
-        this.forceRelay = !!flags.relay && !flags.norelay;
+        this.forceRelay = relayFlags(parseUrlFlags()).forceRelay;
         this.ws = null;
         this.pc = null;
         this.dc = null;
@@ -404,9 +398,10 @@ class PairingFlow {
 
     async _runHandshake() {
         try {
-            // 1. Commit our nonce (hidden) before the device reveals its challenge.
+            // 1. Commit our nonce (hidden) before the device reveals its
+            //    challenge: base64(SHA-256(nonce)), hiding and binding.
             const rc = pairNonce();
-            this.dc.send(JSON.stringify({ type: 'pair_commit', commit: await pairCommitment(rc) }));
+            this.dc.send(JSON.stringify({ type: 'pair_commit', commit: await sha256Base64(rc) }));
 
             // 2. Receive the device's challenge nonce.
             const challenge = await this._dcRecv(30000);
@@ -569,7 +564,7 @@ function parseDeviceURL() {
 // "https://nas.local:8971", and the scheme then rides along in the fragment.
 // Left in place, the first path segment is "https:", which every downstream
 // consumer treats as the hostname: this.target becomes "https:", the iframe
-// is built against it, and syncTopURL mirrors "#<code>/https:/login" into the
+// is built against it, and onLocation mirrors "#<code>/https:/login" into the
 // address bar -- a URL that is neither representative nor refreshable.
 //
 // Normalising here (rather than at each consumer) means target derivation,
@@ -591,17 +586,6 @@ function stripDeviceScheme(p) {
 // ============================================================================
 // The device flow: framing the connection frame, and answering it.
 // ============================================================================
-
-// What the connection frame may use, and so what the device's pages may: a
-// cross-origin frame gets only what its allow= lists, and a frame inside it
-// only what it had. connection.js lists the same for the content frame.
-const FRAME_ALLOW = 'autoplay; fullscreen; clipboard-read; clipboard-write; picture-in-picture; camera; microphone';
-
-// No allow-top-navigation, so a device page that tries to bust out of its
-// frame can't take the tab. allow-same-origin keeps the frame in its own
-// origin -- the label's, not this page's -- which is what lets it register
-// its worker and keep the device's cookies; it gains nothing over this page.
-const FRAME_SANDBOX = 'allow-scripts allow-forms allow-same-origin allow-popups allow-modals allow-downloads';
 
 // localStorage: this browser's label secret, and what each device has said
 // about its routing. sessionStorage: a PIN that worked, per device, per tab.
@@ -858,7 +842,7 @@ class DeviceTab {
     // page can't fetch from the label origin itself.
     onIcon(msg) {
         if (typeof msg.href !== 'string' || !msg.href.startsWith('data:image/')) return;
-        if (msg.href.length > 256 * 1024) return;
+        if (msg.href.length > MAX_ICON_DATA_URL) return;
         let link = document.querySelector('link[rel="icon"]');
         if (!link) {
             link = document.createElement('link');
@@ -1069,10 +1053,10 @@ function retireOldWorker() {
         return;
     }
     if (pathParts.length === 0) {
-        // Entry page. Nothing here connects to a device, so the title is
-        // never overwritten by _print() or by the iframe title the way
-        // the device flow overwrites it — set it explicitly, or the tab
-        // and any bookmark keep the bare static fallback.
+        // Entry page. Nothing here connects to a device, so nothing reports
+        // a title the way the device flow's connection frame does: set it
+        // explicitly, or the tab and any bookmark keep the bare static
+        // fallback.
         document.title = 'bitBang';
         // If the operator's snippet provided a #bb-pair-input slot, the
         // form renders there and #connection-ui is unused — hide it so

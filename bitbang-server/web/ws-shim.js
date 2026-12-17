@@ -6,10 +6,10 @@
  * before the app's own scripts.
  *
  * Communication with the parent -- the connection frame, same origin as this
- * page -- uses postMessage. The whole vocabulary, with connection.js's
- * handleWSShimMessage as the other end:
+ * page -- uses postMessage. The whole vocabulary, with SocketBridge in
+ * connection.js as the other end:
  *
- *   iframe -> parent  ws_open    { openId, pathname, protocols, cookies }
+ *   iframe -> parent  ws_open    { openId, pathname, cookies }
  *                     ws_send    { streamId, data, isText }
  *                     ws_close   { streamId, code, reason }
  *   parent -> iframe  ws_assign  { openId, streamId }
@@ -25,40 +25,46 @@
     // page framed anywhere else posts its sockets to no one.
     const ORIGIN = location.origin;
 
-    // Sockets the bootstrap has given a stream, by streamId.
+    // Sockets the connection frame has given a stream, by streamId.
     const sockets = new Map();
 
     // Sockets waiting for their stream, by an id this file mints. ws_open
     // carries the id and ws_assign echoes it, so each assignment finds the
-    // socket that asked for it. They used to be matched on pathname, and two
-    // sockets opened to one path before the first assignment both took it.
+    // socket that asked for it, even with two opened to one path.
     const opening = new Map();
     let nextOpenId = 1;
 
-    // The cookie mirror that used to be here -- a BroadcastChannel listener
-    // writing jar updates into document.cookie -- is in device-shim.js now,
-    // with the rest of the mirror. See the note there for why it had to move:
-    // from here its writes went through the setter that forwards to the jar,
-    // and came back without their expiry.
+    // askPort in runtime-common.js, which a device page can't load: post msg
+    // to target with a port for the answer, and resolve with the answer's
+    // data, or with fallback if the post fails or nothing answers in time.
+    function askPort(target, msg, timeoutMs, fallback) {
+        if (!target) return Promise.resolve(fallback);
+        return new Promise((resolve) => {
+            const ch = new MessageChannel();
+            const timer = setTimeout(() => resolve(fallback), timeoutMs);
+            ch.port1.onmessage = (e) => {
+                clearTimeout(timer);
+                resolve(e.data);
+            };
+            try {
+                target.postMessage(msg, [ch.port2]);
+            } catch (e) {
+                clearTimeout(timer);
+                resolve(fallback);
+            }
+        });
+    }
 
     // Ask the worker for the current cookie header for a given path. Its jar
     // is the source of truth; document.cookie is a best-effort mirror. The
     // worker serves this origin's one device, so the path is all it needs.
     function getCookiesFromSW(path) {
-        const sw = navigator.serviceWorker?.controller;
-        if (!sw) return Promise.resolve('');
-        return new Promise((resolve) => {
-            const channel = new MessageChannel();
-            const timeout = setTimeout(() => resolve(''), 1000);
-            channel.port1.onmessage = (e) => {
-                clearTimeout(timeout);
-                resolve(e.data?.cookies || '');
-            };
-            sw.postMessage({ type: 'get_cookies', path }, [channel.port2]);
-        });
+        return askPort(navigator.serviceWorker?.controller,
+            { type: 'get_cookies', path }, 1000, null)
+            .then((data) => data?.cookies || '');
     }
 
-    // Listen for messages from the bootstrap parent
+    // Messages from the connection frame.
     window.addEventListener('message', (event) => {
         if (event.source !== parent) return;
         const { type, openId, streamId, data, code, reason } = event.data || {};
@@ -87,7 +93,7 @@
             ws._readyState = NativeWebSocket.OPEN;
             fire(ws, new Event('open'));
         } else if (type === 'ws_message') {
-            // Binary comes from the bootstrap as an ArrayBuffer. A real
+            // Binary comes from the connection frame as an ArrayBuffer. A real
             // WebSocket hands it over as a Blob unless binaryType says
             // otherwise.
             const msg = data instanceof ArrayBuffer && ws.binaryType !== 'arraybuffer'
@@ -136,7 +142,7 @@
     }
 
     class BitBangWebSocket extends EventTarget {
-        constructor(url, protocols) {
+        constructor(url) {
             super();
             log('constructed', url);
 
@@ -159,9 +165,8 @@
             }
 
             this.url = url;
-            this._protocols = protocols;
 
-            // Ask the bootstrap for a stream; ws_assign answers with its id.
+            // Ask the connection frame for a stream; ws_assign answers with its id.
             // Cookies come from the SW jar (canonical) instead of document.cookie,
             // which can be stale after AJAX Set-Cookie responses. A socket
             // closed during that wait never asks at all.
@@ -170,7 +175,7 @@
                 if (this._readyState === NativeWebSocket.CLOSED) return;
                 opening.set(openId, this);
                 log('ws_open posted', pathname, 'cookies.len=' + cookies.length);
-                parent.postMessage({ type: 'ws_open', openId, pathname, protocols, cookies }, ORIGIN);
+                parent.postMessage({ type: 'ws_open', openId, pathname, cookies }, ORIGIN);
             });
         }
 
@@ -189,7 +194,7 @@
             }));
         }
 
-        // Post to the bootstrap behind anything already on its way. A Blob
+        // Post to the connection frame behind anything already on its way. A Blob
         // takes a turn to read, and a send or close after it must wait. A
         // Blob that can't be read fails the socket, as a real one would,
         // rather than leave a gap in the stream.
@@ -219,7 +224,7 @@
                 failLater(this);
                 return;
             }
-            // Open: the bootstrap answers with ws_closed, and that fires close.
+            // Open: the connection frame answers with ws_closed, and that fires close.
             this._readyState = NativeWebSocket.CLOSING;
             const msg = {
                 type: 'ws_close',
@@ -230,9 +235,10 @@
             this._post(() => msg, true);
         }
 
-        // Sends are posted to the bootstrap, held here only while a Blob is
-        // read, so bufferedAmount stays 0. No subprotocol or extension is negotiated with the
-        // device, and '' is what a real WebSocket reports when none is.
+        // Sends are posted to the connection frame, held here only while a
+        // Blob is read, so bufferedAmount stays 0. No subprotocol or
+        // extension is negotiated with the device, and '' is what a real
+        // WebSocket reports when none is.
         get bufferedAmount() { return 0; }
         get protocol() { return ''; }
         get extensions() { return ''; }
@@ -251,8 +257,5 @@
             { value: BitBangWebSocket[name], enumerable: true });
     }
 
-    // Replace the global WebSocket
     window.WebSocket = BitBangWebSocket;
-    // Keep native available in case someone needs it
-    window.NativeWebSocket = NativeWebSocket;
 })();

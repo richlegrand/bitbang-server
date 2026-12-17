@@ -122,24 +122,10 @@ fromTop((msg) => {
 });
 
 // askServiceWorkerBuild returns the build stamp of the worker that would
-// serve this page, or null if nothing answers. Uses a MessageChannel so
-// it works before the worker controls us.
-function askServiceWorkerBuild(worker) {
-    if (!worker) return Promise.resolve(null);
-    return new Promise((resolve) => {
-        const ch = new MessageChannel();
-        const timer = setTimeout(() => resolve(null), 2000);
-        ch.port1.onmessage = (e) => {
-            clearTimeout(timer);
-            resolve(e.data?.build ?? null);
-        };
-        try {
-            worker.postMessage({ type: 'get_build' }, [ch.port2]);
-        } catch {
-            clearTimeout(timer);
-            resolve(null);
-        }
-    });
+// serve this page, or null if nothing answers.
+async function askServiceWorkerBuild(worker) {
+    const answer = await askPort(worker, { type: 'get_build' }, 2000, null);
+    return answer?.build ?? null;
 }
 
 // -- Banners -------------------------------------------------------------------
@@ -286,14 +272,6 @@ const STATUS = {
     CONNECTED: "Connected"
 };
 
-// How long to wait, after sending the answer, before showing the user a
-// "Negotiating connection..." reassurance banner (the connection usually
-// comes up well before this). Single-phase ICE has no fallback step to arm:
-// the direct-vs-relay bias now lives on the device (the ICE-controlling
-// agent withholds relay nomination), and the connector trickles all
-// candidates immediately. See bitbang/CONVENTIONS.md "Favoring direct on
-// slow & embedded devices".
-
 // parseStartURL reads this frame's own URL, which bitba.ng's page built:
 //
 //     /__bb/start#<uid>[@<target>][!flags][/path]
@@ -301,8 +279,9 @@ const STATUS = {
 // The path is the content frame's: for a proxied app, without its target,
 // which this frame puts back on every request (ProxyRequests.start). The
 // grammar and its parser, parseFragment, are runtime-common.js's, as are
-// parseUrlFlags, extractDTLSFingerprint, CandidateQueue and UPLOAD_CREDIT;
-// label-start.html loads it first.
+// parseUrlFlags, relayFlags, askPort, extractDTLSFingerprint, CandidateQueue,
+// the frame constants, UPLOAD_CREDIT and REQUEST_TIMEOUT_MS; label-start.html
+// loads it first.
 function parseStartURL() {
     const f = parseFragment(window.location.hash);
     return {
@@ -311,7 +290,13 @@ function parseStartURL() {
     };
 }
 
-// Override via !msg_timeout=N (seconds, float-OK). Defaults to 3 seconds.
+// How long to wait, after sending the answer, before showing the user a
+// "Negotiating connection..." reassurance line (the connection usually comes
+// up well before this). Nothing escalates at this point: every candidate is
+// trickled at once, and the direct-vs-relay bias lives on the device, which
+// withholds relay nomination. See bitbang/CONVENTIONS.md "Favoring direct on
+// slow & embedded devices". Override via !msg_timeout=N (seconds, float-OK);
+// 3 seconds by default.
 const MESSAGE_TIMEOUT_MS = (() => {
     const n = parseFloat(parseUrlFlags().msg_timeout);
     return isFinite(n) && n > 0 ? n * 1000 : 3000;
@@ -756,6 +741,48 @@ class SwspChannel {
     }
 }
 
+// The candidate type in an SDP candidate line ("... typ host ..."), or '?'.
+function candType(line) {
+    const m = /typ (\S+)/.exec(line || '');
+    return m ? m[1] : '?';
+}
+
+// Each transport's selected candidate pair in a getStats() report, with its
+// two candidates. `pair` (and so both candidates) is undefined when the report
+// names a pair it doesn't hold.
+function* selectedPairs(stats) {
+    for (const [, transport] of stats) {
+        if (transport.type !== 'transport' || !transport.selectedCandidatePairId) continue;
+        const pair = stats.get(transport.selectedCandidatePairId);
+        yield {
+            transport, pair,
+            local: pair && stats.get(pair.localCandidateId),
+            remote: pair && stats.get(pair.remoteCandidateId),
+        };
+    }
+}
+
+// Bytes a pair has carried, both ways.
+function pairBytes(pair) {
+    return (pair.bytesSent || 0) + (pair.bytesReceived || 0);
+}
+
+// The pairs that say what the session is doing: selected right now, and
+// carrying traffic. ICE migrates, and with video and data on separate
+// transports an idle or superseded one should not decide for the session.
+function* activePairs(stats) {
+    for (const p of selectedPairs(stats)) {
+        if (p.pair && pairBytes(p.pair) > 0) yield p;
+    }
+}
+
+// A pair's relay candidate, local first, or null for a direct pair.
+function relayCandidate({ local, remote }) {
+    if (local?.candidateType === 'relay') return local;
+    if (remote?.candidateType === 'relay') return remote;
+    return null;
+}
+
 // What the reload screen says when a relayed session's credential runs out.
 const RELAY_ENDED_TEXT = 'Relay session ended. Reload to continue.';
 
@@ -801,28 +828,15 @@ class RelayMonitor {
         }
     }
 
-    // Whether the session is *currently* carried over a TURN relay.
-    //
-    // Two conditions, and both matter. The pair has to be the one selected
-    // right now -- ICE migrates, and a relay pair usually wins the first race
-    // because a TURN allocation is a deterministic round trip while a direct
-    // pair still has to hole-punch. And the pair has to be carrying traffic:
-    // with video and data on separate transports, an idle or superseded
-    // transport should not decide what the whole session is doing.
+    // Whether the session is *currently* carried over a TURN relay: on an
+    // active pair (activePairs), which matters because a relay pair usually
+    // wins the first race -- a TURN allocation is a deterministic round trip,
+    // while a direct pair still has to hole-punch.
     static async isUsingRelay(pc) {
         if (!pc) return false;
         try {
-            const stats = await pc.getStats();
-            for (const [, report] of stats) {
-                if (report.type !== 'transport' || !report.selectedCandidatePairId) continue;
-                const pair = stats.get(report.selectedCandidatePairId);
-                if (!pair) continue;
-                if (((pair.bytesSent || 0) + (pair.bytesReceived || 0)) === 0) continue;
-                const local = stats.get(pair.localCandidateId);
-                const remote = stats.get(pair.remoteCandidateId);
-                if (local?.candidateType === 'relay' || remote?.candidateType === 'relay') {
-                    return true;
-                }
+            for (const p of activePairs(await pc.getStats())) {
+                if (relayCandidate(p)) return true;
             }
         } catch (e) {}
         return false;
@@ -835,19 +849,14 @@ class RelayMonitor {
     static async describeSelectedPairs(pc) {
         const out = [];
         try {
-            const stats = await pc.getStats();
-            for (const [, report] of stats) {
-                if (report.type !== 'transport' || !report.selectedCandidatePairId) continue;
-                const pair = stats.get(report.selectedCandidatePairId);
+            for (const { pair, local, remote } of selectedPairs(await pc.getStats())) {
                 if (!pair) { out.push('transport with no pair'); continue; }
-                const local = stats.get(pair.localCandidateId);
-                const remote = stats.get(pair.remoteCandidateId);
                 out.push({
                     local: local?.candidateType,
                     remote: remote?.candidateType,
                     state: pair.state,
                     nominated: pair.nominated,
-                    bytes: (pair.bytesSent || 0) + (pair.bytesReceived || 0),
+                    bytes: pairBytes(pair),
                 });
             }
         } catch (e) {
@@ -865,20 +874,16 @@ class RelayMonitor {
         const tick = async () => {
             if (pc.connectionState !== 'connected') return;
             try {
-                const stats = await pc.getStats();
-                for (const [, report] of stats) {
-                    if (report.type !== 'transport' || !report.selectedCandidatePairId) continue;
-                    const transportId = report.id;
-                    const selectedId = report.selectedCandidatePairId;
+                for (const p of selectedPairs(await pc.getStats())) {
+                    const { transport, local, remote } = p;
+                    const transportId = transport.id;
+                    const selectedId = transport.selectedCandidatePairId;
                     if (lastByTransport.get(transportId) === selectedId) continue;
                     lastByTransport.set(transportId, selectedId);
-                    const pair = stats.get(selectedId);
-                    const local = pair && stats.get(pair.localCandidateId);
-                    const remote = pair && stats.get(pair.remoteCandidateId);
                     const localDesc = local ? `${local.candidateType} ${local.address}:${local.port}` : 'unknown';
                     const remoteDesc = remote ? `${remote.candidateType} ${remote.address}:${remote.port}` : 'unknown';
-                    const isRelay = local?.candidateType === 'relay' || remote?.candidateType === 'relay';
-                    const dtlsState = report.dtlsState || '';
+                    const isRelay = !!relayCandidate(p);
+                    const dtlsState = transport.dtlsState || '';
                     console.log(`[Connection] ICE pair (transport ${transportId}, dtls=${dtlsState}): ${isRelay ? 'TURN relay' : 'direct'} - local ${localDesc}, remote ${remoteDesc}`);
                 }
             } catch (e) {}
@@ -1133,10 +1138,10 @@ class PathReporter {
     }
 
     // Classify the established path. Returns "direct", "relay", or
-    // "tcp-relay". Looks at every transport's selected pair and picks the
-    // "worst" (tcp-relay > relay > direct) so a mixed session -- e.g. data
-    // direct but video relay -- reports relay rather than under-counting it
-    // as direct.
+    // "tcp-relay". Looks at every active pair (activePairs, as
+    // RelayMonitor.isUsingRelay) and picks the "worst" (tcp-relay > relay >
+    // direct) so a mixed session -- e.g. data direct but video relay --
+    // reports relay rather than under-counting it as direct.
     //
     // tcp-relay distinction: when a candidate is type "relay", the
     // relayProtocol field (if exposed) tells us whether the allocation was
@@ -1145,20 +1150,8 @@ class PathReporter {
     static async classify(pc) {
         let path = 'direct';
         try {
-            const stats = await pc.getStats();
-            for (const [, report] of stats) {
-                if (report.type !== 'transport' || !report.selectedCandidatePairId) continue;
-                const pair = stats.get(report.selectedCandidatePairId);
-                if (!pair) continue;
-                // An idle or superseded transport should not classify the
-                // session; same rule as RelayMonitor.isUsingRelay.
-                if (((pair.bytesSent || 0) + (pair.bytesReceived || 0)) === 0) continue;
-                const local = stats.get(pair.localCandidateId);
-                const remote = stats.get(pair.remoteCandidateId);
-                const relayCand =
-                    local?.candidateType === 'relay' ? local
-                  : remote?.candidateType === 'relay' ? remote
-                  : null;
+            for (const p of activePairs(await pc.getStats())) {
+                const relayCand = relayCandidate(p);
                 if (!relayCand) continue;
                 const proto = (relayCand.relayProtocol || relayCand.protocol || 'udp').toLowerCase();
                 path = proto === 'tcp' ? 'tcp-relay' : 'relay';
@@ -1404,8 +1397,7 @@ class ProxyRequests {
         //
         // camelCase, unlike the rest of the browser's messages, because
         // device pages hear these and we don't ship all of them: the CLI's
-        // file browser listens for these names, and a CLI already installed
-        // has to keep working against a new server. Never rename them.
+        // file browser listens for these names.
         this.progress = new BroadcastChannel('bitbang-progress');
         // Backstop for keepWorkerAlive, which otherwise runs on arriving
         // frames: an upload sends and receives nothing until it finishes, and
@@ -1462,8 +1454,8 @@ class ProxyRequests {
 
         const streamId = this.swsp.newStreamId();
 
-        // Initial 30s timeout to catch "device not responding". Cleared once
-        // response headers arrive (SYN). After that we rely on FIN / data
+        // A timeout (REQUEST_TIMEOUT_MS) to catch "device not responding".
+        // Cleared once response headers arrive (SYN). After that we rely on FIN / data
         // channel close to signal end -- inactivity is normal during streaming
         // when the consumer (e.g. video player) backpressures the channel,
         // which in a v4 session it really does.
@@ -1472,8 +1464,8 @@ class ProxyRequests {
             clearTimeout(timeout);
             timeout = setTimeout(() => this.finish(streamId, {
                 error: 'Request timeout',
-                reset: { code: 'timeout', message: 'no response within 30s' },
-            }), 30000);
+                reset: { code: 'timeout', message: `no response within ${REQUEST_TIMEOUT_MS / 1000}s` },
+            }), REQUEST_TIMEOUT_MS);
             /* Kept on the entry too, which is the one other code clears: it
                held the first timer's id for good, so after a reset, clearing
                req.timeout cleared a timer that had already been replaced. */
@@ -1498,7 +1490,8 @@ class ProxyRequests {
         const requestMeta = { type: 'http', method, pathname: fullPath, headers };
         if (hasBody) {
             requestMeta.contentLength = contentLength;
-            // Keep contentType for backward compatibility with older devices
+            // The listeners read it: the ESP32's httpd, bitbang-python's
+            // adapter, Go's protocol.Request.
             if (headers['content-type']) {
                 requestMeta.contentType = headers['content-type'];
             }
@@ -1646,39 +1639,33 @@ class ProxyRequests {
             }
         }
 
-        if (frame.flags & FLAG_FIN) {
-            // End of stream
-            if (frame.payload.byteLength > 0 && !(frame.flags & FLAG_SYN)) {
-                req.bytesReceived += frame.payload.byteLength;
-                const data = new Uint8Array(frame.payload);
-                req.responsePort.postMessage({ type: 'proxy_chunk', data }, [data.buffer]);
-            }
-
-            // Log completion for large transfers
-            if (req.bytesReceived > 1024 * 1024) {
-                const elapsed = (Date.now() - req.startTime) / 1000;
-                const sizeMB = req.bytesReceived / (1024 * 1024);
-                const speed = elapsed > 0 ? (sizeMB / elapsed).toFixed(1) : '0';
-                console.log(`Download complete: ${sizeMB.toFixed(0)} MB in ${elapsed.toFixed(1)}s (${speed} MB/s)`);
-            }
-
-            req.responsePort.postMessage({ type: 'proxy_end' });
-            this.pending.delete(frame.streamId);
-            this.swsp.dropCredit(frame.streamId);
-        } else if (!(frame.flags & FLAG_SYN) && frame.payload.byteLength > 0) {
-            // Data chunk - use transferable to avoid copy
+        // Body bytes, on a DAT or with the FIN (a SYN's payload is the
+        // metadata). Transferred, not copied.
+        if (!(frame.flags & FLAG_SYN) && frame.payload.byteLength > 0) {
             req.bytesReceived += frame.payload.byteLength;
             const data = new Uint8Array(frame.payload);
             req.responsePort.postMessage({ type: 'proxy_chunk', data }, [data.buffer]);
 
-            // Log progress at each 50MB milestone
+            // Progress at each 50 MB.
             const currentMB = req.bytesReceived / (1024 * 1024);
-            if (currentMB >= req.nextLogMB) {
+            if (this.debug && currentMB >= req.nextLogMB) {
                 const elapsed = (Date.now() - req.startTime) / 1000;
                 const speed = elapsed > 0 ? (currentMB / elapsed).toFixed(1) : '0';
-                console.log(`Download: ${currentMB.toFixed(0)} MB (${speed} MB/s)`);
+                console.log(`[Connection] download: ${currentMB.toFixed(0)} MB (${speed} MB/s)`);
                 req.nextLogMB += 50;
             }
+        }
+
+        if (frame.flags & FLAG_FIN) {
+            if (this.debug && req.bytesReceived > 1024 * 1024) {
+                const elapsed = (Date.now() - req.startTime) / 1000;
+                const sizeMB = req.bytesReceived / (1024 * 1024);
+                const speed = elapsed > 0 ? (sizeMB / elapsed).toFixed(1) : '0';
+                console.log(`[Connection] download complete: ${sizeMB.toFixed(0)} MB in ${elapsed.toFixed(1)}s (${speed} MB/s)`);
+            }
+            req.responsePort.postMessage({ type: 'proxy_end' });
+            this.pending.delete(frame.streamId);
+            this.swsp.dropCredit(frame.streamId);
         }
     }
 
@@ -2150,10 +2137,9 @@ class IconWatcher {
         IconWatcher.dataURL(fetch(u.href)).then(done, () => done(null));
     }
 
-    // Larger than any tab icon needs; a device that serves a huge one keeps
-    // bitba.ng's.
+    // Up to MAX_ICON_DATA_URL, which bitba.ng's page checks too.
     send(dataURL) {
-        if (typeof dataURL !== 'string' || dataURL.length > 256 * 1024) return;
+        if (typeof dataURL !== 'string' || dataURL.length > MAX_ICON_DATA_URL) return;
         this.set = true;
         toTop({ type: 'icon', href: dataURL });
     }
@@ -2238,17 +2224,10 @@ class ContentFrame {
     create() {
         const iframe = this.el = document.createElement('iframe');
         iframe.id = 'device-frame';
-        // The same sandbox bitba.ng's page puts on this frame, which a nested
-        // frame inherits anyway: no top navigation, so a device page that
-        // tries to bust out of its frame can't take the tab. Popups are
-        // allowed only so the shim's own bb-open path is not the sole way a
-        // download or a link in a new tab can work; they are caught and sent
-        // to bitba.ng's page where the shim can see them.
-        iframe.sandbox = 'allow-scripts allow-forms allow-same-origin allow-popups allow-modals allow-downloads';
-        // A cross-origin frame gets only what its parent's allow= lists, and
-        // this one only what bitba.ng's page gave this frame (FRAME_ALLOW in
-        // bootstrap.js, which must match).
-        iframe.allow = 'autoplay; fullscreen; clipboard-read; clipboard-write; picture-in-picture; camera; microphone';
+        // The same sandbox and allow= bitba.ng's page puts on this frame
+        // (runtime-common.js), which a nested frame inherits anyway.
+        iframe.sandbox = FRAME_SANDBOX;
+        iframe.allow = FRAME_ALLOW;
         iframe.scrolling = 'yes';
         iframe.style.cssText = `
             position: fixed; top: 0; left: 0;
@@ -2399,6 +2378,179 @@ class ContentFrame {
     }
 }
 
+// The transport benchmark, run from the console:
+// __bitbangConnection.startBench(). The device sweeps message sizes and sends
+// flat out, and this counts what arrives. A run is started and finished over
+// SWSP, on a stream of its own, and counted on the video channel.
+//
+// Both halves are needed. The device reports what it offered to the
+// transport, which on an unreliable channel is not what gets delivered --
+// the difference is the number the ordered/unordered comparison is about.
+//
+// hooks:
+//   pc()         the peer connection now in use
+//   videoOpen()  whether there is a stream channel to count on
+class Bench {
+    constructor(swsp, hooks) {
+        this.swsp = swsp;
+        this.hooks = hooks;
+        this.runs = new Map();   // streamId -> a run's stats
+        this.counting = null;    // the stats the video channel counts into
+    }
+
+    has(streamId) { return this.runs.has(streamId); }
+
+    start() {
+        if (!this.swsp.open) {
+            console.error('[bench] data channel is not open');
+            return;
+        }
+        if (!this.hooks.videoOpen()) {
+            console.error('[bench] the video channel is not open');
+            return;
+        }
+        const streamId = this.swsp.newStreamId();
+        this.counting = {
+            bySize: new Map(),   // payload length -> bucket
+            maxSeq: -1,
+            lastSeq: -1,
+            reordered: 0,
+            seen: 0,
+        };
+        this.runs.set(streamId, this.counting);
+        this.swsp.openCredit(streamId);
+        this.swsp.send(streamId, FLAG_SYN, JSON.stringify({ bench: true }));
+        console.log(`[bench] run started on stream ${streamId}`);
+        this.pollIce(streamId);
+    }
+
+    // A message on the video channel while a run is counting.
+    countVideo(buf) { Bench.count(this.counting, buf); }
+
+    // A frame on a run's stream. Its FIN ends the run.
+    onFrame(frame) {
+        const st = this.runs.get(frame.streamId);
+        this.swsp.onArrived(frame, true);
+        if (frame.flags & FLAG_FIN) {
+            this.swsp.dropCredit(frame.streamId);
+            this.counting = null;
+            // The device names its own configuration in the closing frame, so
+            // a printed result always says what produced it.
+            let mode = null;
+            if (frame.payload.byteLength > 0) {
+                try { mode = JSON.parse(new TextDecoder().decode(frame.payload)); } catch (e) { /* older device */ }
+            }
+            Bench.report(frame.streamId, st, mode);
+            this.runs.delete(frame.streamId);
+            return;
+        }
+        Bench.count(st, frame.payload);
+    }
+
+    // The device reset a run's stream.
+    onReset(streamId) { this.runs.delete(streamId); }
+
+    // Count one message into a run's stats: its size, and the little-endian
+    // u32 sequence number it starts with.
+    static count(st, buf) {
+        const len = buf.byteLength;
+        if (len < 4) return;
+        const p = new Uint8Array(buf);
+        const seq = (p[0] | (p[1] << 8) | (p[2] << 16) | (p[3] << 24)) >>> 0;
+
+        st.seen++;
+        if (seq > st.maxSeq) st.maxSeq = seq;
+        // Arriving behind the previous message is expected on an unordered
+        // channel and should never happen on an ordered one.
+        if (seq < st.lastSeq) st.reordered++;
+        st.lastSeq = seq;
+
+        let b = st.bySize.get(len);
+        if (!b) {
+            b = { bytes: 0, count: 0, first: performance.now(), last: 0, minSeq: seq, maxSeq: seq };
+            st.bySize.set(len, b);
+        }
+        b.bytes += len;
+        b.count++;
+        b.last = performance.now();
+        if (seq < b.minSeq) b.minSeq = seq;
+        if (seq > b.maxSeq) b.maxSeq = seq;
+    }
+
+    // Whether the peer's connectivity checks are actually leaving this browser.
+    //
+    // The device sees roughly one check in four go missing while a transfer is
+    // running. From its end there is no way to tell a check that was never sent
+    // from one lost on the air. Chrome knows: requestsSent counts what it put
+    // on the wire, responsesReceived what came back.
+    pollIce(streamId) {
+        let prev = null;
+        const tick = async () => {
+            if (!this.runs.has(streamId)) return;   // run finished
+            try {
+                const stats = await this.hooks.pc().getStats();
+                const now = { req: 0, res: 0, consent: 0, recv: 0,
+                              tbytes: 0, dcmsgs: 0, dcbytes: 0, pairs: 0 };
+                for (const [, r] of stats) {
+                    if (r.type === 'candidate-pair' && r.nominated) {
+                        now.pairs++;
+                        now.req += r.requestsSent || 0;
+                        now.res += r.responsesReceived || 0;
+                        now.consent += r.consentRequestsSent || 0;
+                        now.recv += r.packetsReceived || 0;
+                    } else if (r.type === 'transport') {
+                        // Counted below DTLS, so it moves even when the
+                        // candidate-pair counter does not.
+                        now.tbytes += r.bytesReceived || 0;
+                    } else if (r.type === 'data-channel' && r.label === 'video') {
+                        // What Chrome actually handed up as complete messages.
+                        now.dcmsgs += r.messagesReceived || 0;
+                        now.dcbytes += r.bytesReceived || 0;
+                    }
+                }
+                if (prev) {
+                    const kb = (n) => Math.round(n / 1024);
+                    console.log(`[bench/ice] +${now.req - prev.req} requests sent, ` +
+                                `+${now.res - prev.res} responses back, ` +
+                                `+${now.consent - prev.consent} consent, ` +
+                                `+${now.recv - prev.recv} packets in ` +
+                                `(${now.pairs} pair) | transport +${kb(now.tbytes - prev.tbytes)} KB ` +
+                                `| video dc +${now.dcmsgs - prev.dcmsgs} msgs ` +
+                                `+${kb(now.dcbytes - prev.dcbytes)} KB`);
+                }
+                prev = now;
+            } catch (e) { /* getStats can throw during teardown */ }
+            setTimeout(tick, 5000);
+        };
+        setTimeout(tick, 5000);
+    }
+
+    static report(streamId, st, mode) {
+        const how = mode
+            ? `${mode.ordered ? 'ordered' : 'unordered'}, ` +
+              (mode.lifetime_ms ? `lifetime ${mode.lifetime_ms}ms` : 'reliable')
+            : 'mode not reported';
+        console.log(`[bench] stream ${streamId} complete -- ${how}`);
+        for (const [size, b] of [...st.bySize.entries()].sort((a, c) => a[0] - c[0])) {
+            const secs = (b.last - b.first) / 1000;
+            const rate = secs > 0 ? (b.bytes / 1024 / secs) : 0;
+            // The device numbers each message, so the span between the first
+            // and last sequence seen at this size says how many it sent, and
+            // the shortfall is what did not arrive.
+            const sent = b.maxSeq - b.minSeq + 1;
+            const lost = sent - b.count;
+            const lossPct = sent > 0 ? (100 * lost / sent) : 0;
+            console.log(
+                `[bench] ${String(size).padStart(6)} B  ` +
+                `${String(b.count).padStart(5)} msgs  ` +
+                `${rate.toFixed(0).padStart(6)} KB/s  ` +
+                `lost ${lost} (${lossPct.toFixed(1)}%)`);
+        }
+        console.log(`[bench] totals: ${st.seen} received, ${st.maxSeq + 1} sent, ` +
+                    `${st.maxSeq + 1 - st.seen} lost, ${st.reordered} out of order`);
+    }
+}
+
 class BitBangConnection {
     constructor({ uid, target, devicePath, deviceSearch, deviceHash }) {
         this.uid = uid;
@@ -2413,9 +2565,6 @@ class BitBangConnection {
         this.resolvedStreams = {};    // name -> MediaStream
         this.connectResolve = null;   // resolved when device sends 'ready'
         this.deviceUI = null;         // the device's UI build, from 'ready'
-        this.benchStreams = new Map(); // streamId -> stats, for the transport benchmark
-        this.sessionId = Array.from(crypto.getRandomValues(new Uint8Array(4)), b => b.toString(16).padStart(2, '0')).join(''); // 8 hex chars
-        console.log('[Connection] ctor', this.sessionId);
         this.candidateQueue = new CandidateQueue();
         this.remoteDescriptionSet = false;
         this.answerSent = false;          // local candidates wait for it
@@ -2440,17 +2589,15 @@ class BitBangConnection {
 
         this.statusEl = document.getElementById('status');
         this.connectionUI = document.getElementById('connection-ui');
-        {
-            const _flags = parseUrlFlags();
-            this.debug = !!_flags.debug;
-            this.noCookieJar = !!_flags.nocookiejar;
-        }
+        const flags = parseUrlFlags();
+        this.debug = !!flags.debug;
+        this.noCookieJar = !!flags.nocookiejar;
+        // !relay and !norelay: { forceRelay, noRelay }.
+        this.ice = relayFlags(flags);
         this._turnHoldPromise = null;
         this._wasConnected = false;
-        // The relay verdict and its credential's expiry, and the path
-        // telemetry. Both act on this only through the hooks given here.
-        // The worker's HTTP requests and the device page's WebSockets, each
-        // a stream on this.swsp.
+        // The worker's HTTP requests, the device page's WebSockets and the
+        // benchmark, each a stream on this.swsp.
         this.requests = new ProxyRequests(this.swsp, {
             targetPrefix: () => this.targetPrefix(),
             channelDead: () => { if (this._wasConnected) this.reconnector.start(); },
@@ -2458,6 +2605,10 @@ class BitBangConnection {
         this.sockets = new SocketBridge(this.swsp, {
             targetPrefix: () => this.targetPrefix(),
         }, this.debug);
+        this.bench = new Bench(this.swsp, {
+            pc: () => this.pc,
+            videoOpen: () => !!this.firstStream(),
+        });
         // The content frame, made once the first connection is up.
         this.frame = new ContentFrame({ devicePath, deviceSearch, deviceHash }, {
             targetPrefix: () => this.targetPrefix(),
@@ -2468,6 +2619,8 @@ class BitBangConnection {
             },
             name: () => this.deviceName,
         }, this.debug);
+        // The relay verdict and its credential's expiry, and the path
+        // telemetry. Both act on this only through the hooks given here.
         this.relay = new RelayMonitor({
             pc: () => this.pc,
             ended: () => this._sessionEnded,
@@ -2566,8 +2719,8 @@ class BitBangConnection {
         this.announceStreams();
 
         ch.onmessage = (e) => {
-            if (this.benchVideo) {
-                this.countBenchMessage(e.data);
+            if (this.bench.counting) {
+                this.bench.countVideo(e.data);
                 return;
             }
             this.handleStreamChunk(s, e.data);
@@ -2600,8 +2753,8 @@ class BitBangConnection {
         });
     }
 
-    // The stream a caller means when it does not say. Bench and teardown want
-    // "the video channel" from when there could only be one.
+    // The stream a caller means when it does not say. The bench wants "the
+    // video channel" from when there could only be one.
     firstStream() {
         for (const s of this.streams.values()) {
             if (s.component === 'video') return s;
@@ -2729,175 +2882,9 @@ class BitBangConnection {
         }
     }
 
-    // Benchmark accounting for messages arriving on the video channel. The
-    // run is still started and finished over SWSP, so only the payload moved.
-    countBenchMessage(buf) {
-        const st = this.benchVideo;
-        const len = buf.byteLength;
-        if (len < 4) return;
-        const p = new Uint8Array(buf);
-        const seq = (p[0] | (p[1] << 8) | (p[2] << 16) | (p[3] << 24)) >>> 0;
-
-        st.seen++;
-        if (seq > st.maxSeq) st.maxSeq = seq;
-        if (seq < st.lastSeq) st.reordered++;
-        st.lastSeq = seq;
-
-        let b = st.bySize.get(len);
-        if (!b) {
-            b = { bytes: 0, count: 0, first: performance.now(), last: 0, minSeq: seq, maxSeq: seq };
-            st.bySize.set(len, b);
-        }
-        b.bytes += len;
-        b.count++;
-        b.last = performance.now();
-        if (seq < b.minSeq) b.minSeq = seq;
-        if (seq > b.maxSeq) b.maxSeq = seq;
-    }
-
-    // -- Transport benchmark --
-    //
-    // Run from the console: __bitbangConnection.startBench(). The device sweeps
-    // message sizes and sends flat out; we count what arrives.
-    //
-    // Both halves are needed. The device reports what it offered to the
-    // transport, which on an unreliable channel is not what gets delivered --
-    // the difference is the number the ordered/unordered comparison is about.
-    startBench() {
-        if (!this.swsp.open) {
-            console.error('[bench] data channel is not open');
-            return;
-        }
-        if (!this.firstStream()) {
-            console.error('[bench] the video channel is not open');
-            return;
-        }
-        const streamId = this.swsp.newStreamId();
-        // Started and finished over SWSP, counted on the video channel.
-        this.benchVideo = {
-            bySize: new Map(),   // payload length -> bucket
-            maxSeq: -1,
-            lastSeq: -1,
-            reordered: 0,
-            seen: 0,
-        };
-        this.benchStreams.set(streamId, this.benchVideo);
-        this.swsp.openCredit(streamId);
-        this.swsp.send(streamId, FLAG_SYN, JSON.stringify({ bench: true }));
-        console.log(`[bench] run started on stream ${streamId}`);
-        this.pollIceDuringBench(streamId);
-    }
-
-    // Whether the peer's connectivity checks are actually leaving this browser.
-    //
-    // The device sees roughly one check in four go missing while a transfer is
-    // running. From its end there is no way to tell a check that was never sent
-    // from one lost on the air. Chrome knows: requestsSent counts what it put
-    // on the wire, responsesReceived what came back.
-    pollIceDuringBench(streamId) {
-        let prev = null;
-        const tick = async () => {
-            if (!this.benchStreams.has(streamId)) return;   // run finished
-            try {
-                const stats = await this.pc.getStats();
-                const now = { req: 0, res: 0, consent: 0, recv: 0,
-                              tbytes: 0, dcmsgs: 0, dcbytes: 0, pairs: 0 };
-                for (const [, r] of stats) {
-                    if (r.type === 'candidate-pair' && r.nominated) {
-                        now.pairs++;
-                        now.req += r.requestsSent || 0;
-                        now.res += r.responsesReceived || 0;
-                        now.consent += r.consentRequestsSent || 0;
-                        now.recv += r.packetsReceived || 0;
-                    } else if (r.type === 'transport') {
-                        // Counted below DTLS, so it moves even when the
-                        // candidate-pair counter does not.
-                        now.tbytes += r.bytesReceived || 0;
-                    } else if (r.type === 'data-channel' && r.label === 'video') {
-                        // What Chrome actually handed up as complete messages.
-                        now.dcmsgs += r.messagesReceived || 0;
-                        now.dcbytes += r.bytesReceived || 0;
-                    }
-                }
-                if (prev) {
-                    const kb = (n) => Math.round(n / 1024);
-                    console.log(`[bench/ice] +${now.req - prev.req} requests sent, ` +
-                                `+${now.res - prev.res} responses back, ` +
-                                `+${now.consent - prev.consent} consent, ` +
-                                `+${now.recv - prev.recv} packets in ` +
-                                `(${now.pairs} pair) | transport +${kb(now.tbytes - prev.tbytes)} KB ` +
-                                `| video dc +${now.dcmsgs - prev.dcmsgs} msgs ` +
-                                `+${kb(now.dcbytes - prev.dcbytes)} KB`);
-                }
-                prev = now;
-            } catch (e) { /* getStats can throw during teardown */ }
-            setTimeout(tick, 5000);
-        };
-        setTimeout(tick, 5000);
-    }
-
-    handleBenchFrame(frame, st) {
-        if (frame.flags & FLAG_FIN) {
-            this.benchVideo = null;
-            // The device names its own configuration in the closing frame, so
-            // a printed result always says what produced it.
-            let mode = null;
-            if (frame.payload.byteLength > 0) {
-                try { mode = JSON.parse(new TextDecoder().decode(frame.payload)); } catch (e) { /* older device */ }
-            }
-            this.reportBench(frame.streamId, st, mode);
-            this.benchStreams.delete(frame.streamId);
-            return;
-        }
-
-        const len = frame.payload.byteLength;
-        if (len < 4) return;
-        const p = new Uint8Array(frame.payload);
-        const seq = (p[0] | (p[1] << 8) | (p[2] << 16) | (p[3] << 24)) >>> 0;
-
-        st.seen++;
-        if (seq > st.maxSeq) st.maxSeq = seq;
-        // Arriving behind the previous frame is expected on an unordered
-        // channel and should never happen on an ordered one.
-        if (seq < st.lastSeq) st.reordered++;
-        st.lastSeq = seq;
-
-        let b = st.bySize.get(len);
-        if (!b) {
-            b = { bytes: 0, count: 0, first: performance.now(), last: 0, minSeq: seq, maxSeq: seq };
-            st.bySize.set(len, b);
-        }
-        b.bytes += len;
-        b.count++;
-        b.last = performance.now();
-        if (seq < b.minSeq) b.minSeq = seq;
-        if (seq > b.maxSeq) b.maxSeq = seq;
-    }
-
-    reportBench(streamId, st, mode) {
-        const how = mode
-            ? `${mode.ordered ? 'ordered' : 'unordered'}, ` +
-              (mode.lifetime_ms ? `lifetime ${mode.lifetime_ms}ms` : 'reliable')
-            : 'mode not reported';
-        console.log(`[bench] stream ${streamId} complete -- ${how}`);
-        for (const [size, b] of [...st.bySize.entries()].sort((a, c) => a[0] - c[0])) {
-            const secs = (b.last - b.first) / 1000;
-            const rate = secs > 0 ? (b.bytes / 1024 / secs) : 0;
-            // The device numbers each message, so the span between the first
-            // and last sequence seen at this size says how many it sent, and
-            // the shortfall is what did not arrive.
-            const sent = b.maxSeq - b.minSeq + 1;
-            const lost = sent - b.count;
-            const lossPct = sent > 0 ? (100 * lost / sent) : 0;
-            console.log(
-                `[bench] ${String(size).padStart(6)} B  ` +
-                `${String(b.count).padStart(5)} msgs  ` +
-                `${rate.toFixed(0).padStart(6)} KB/s  ` +
-                `lost ${lost} (${lossPct.toFixed(1)}%)`);
-        }
-        console.log(`[bench] totals: ${st.seen} received, ${st.maxSeq + 1} sent, ` +
-                    `${st.maxSeq + 1 - st.seen} lost, ${st.reordered} out of order`);
-    }
+    // The transport benchmark (Bench), by the name the device's bench
+    // firmware tells people to type.
+    startBench() { this.bench.start(); }
 
     // Append one line to the connection log — a plain append-only terminal:
     // one element, one font. Never replaces or clears a message.
@@ -3093,7 +3080,7 @@ class BitBangConnection {
         this.swsp.dropCredit(streamId);
         this.requests.onReset(streamId, why);
         this.sockets.onReset(streamId, why);
-        this.benchStreams.delete(streamId);
+        this.bench.onReset(streamId);
     }
 
     // The signaling socket's URL, for the session and for the control socket
@@ -3124,16 +3111,14 @@ class BitBangConnection {
             // the current socket: a redial or a teardown can replace this.ws.
             ws.onopen = () => {
                 if (ws !== this.ws) return;
-                // !relay tells the server to skip TURN withholding and
-                // include relay credentials in the initial offer (legacy
-                // behavior). !norelay also disables the fallback (handled
-                // in createPeerConnection by dropping iceServers entirely).
-                const flags = parseUrlFlags();
-                const forceRelay = !!flags.relay && !flags.norelay;
+                // force_relay (!relay) goes on to the device: this end will
+                // gather relay candidates only, so a Go device skips the
+                // grace it otherwise gives a direct pair before nominating a
+                // relay one. The server stamps TURN on the offer either way.
                 ws.send(JSON.stringify({
                     type: 'request',
                     uid: this.uid,
-                    force_relay: forceRelay,
+                    force_relay: this.ice.forceRelay,
                 }));
                 this._printDebug(STATUS.WAITING_OFFER);
             };
@@ -3236,13 +3221,10 @@ class BitBangConnection {
         // with the relay full, this attempt cannot connect and neither can
         // the next few minutes of retries, so end now with the message the
         // expiry would have shown.
-        if (this.reconnector.renewing && this._turnUnavailable) {
-            const flags = parseUrlFlags();
-            if (flags.relay && !flags.norelay) {
-                console.warn('[Connection] relay full at renewal; ending session');
-                this.showReloadScreen(RELAY_ENDED_TEXT);
-                return;
-            }
+        if (this.reconnector.renewing && this._turnUnavailable && this.ice.forceRelay) {
+            console.warn('[Connection] relay full at renewal; ending session');
+            this.showReloadScreen(RELAY_ENDED_TEXT);
+            return;
         }
         this.relay.setCredential(msg.ice_servers, msg.turn_renew);
         this.iceServers = Array.isArray(msg.ice_servers) ? msg.ice_servers : [];
@@ -3251,8 +3233,7 @@ class BitBangConnection {
         if (this.debug) {
             const lines = (msg.sdp || '').split('\n').filter(l => l.startsWith('a=candidate:'));
             for (const line of lines) {
-                const m = line.match(/typ (\S+)/);
-                console.log(`[Connection] offer candidate: ${m ? m[1] : '?'} ${line.trim()}`);
+                console.log(`[Connection] offer candidate: ${candType(line)} ${line.trim()}`);
             }
         }
 
@@ -3296,11 +3277,9 @@ class BitBangConnection {
         // Flush buffered local candidates, now that they follow the answer.
         this.candidateQueue.drainLocal(m => ws.send(JSON.stringify(m)));
 
-        // Reassurance banner: if the connection still isn't up after
-        // MESSAGE_TIMEOUT_MS, show "Negotiating connection..." so the user
-        // knows the page hasn't stalled. Under single-phase ICE the relay
-        // candidate trickles on its own after the same delay, so there is no
-        // separate escalation step to arm. A reconnect has its own strip.
+        // Reassurance: if the connection still isn't up after
+        // MESSAGE_TIMEOUT_MS, say "Negotiating connection..." so the user
+        // knows the page hasn't stalled. A reconnect has its own strip.
         if (!this._transportReady) {
             this._reassureTimer = setTimeout(() => this._reassureUser(), MESSAGE_TIMEOUT_MS);
         }
@@ -3316,9 +3295,7 @@ class BitBangConnection {
         //     gathers and uses relay candidates ("force the TURN path so
         //     we can verify the relay-in-use banner / end-of-session UX").
         // The two are mutually exclusive; norelay wins if both are set.
-        const flags = parseUrlFlags();
-        const noRelay = !!flags.norelay;
-        const forceRelay = !!flags.relay && !noRelay;
+        const { noRelay, forceRelay } = this.ice;
         if (iceServers && iceServers.length > 0 && !noRelay) {
             config.iceServers = iceServers;
         }
@@ -3376,11 +3353,7 @@ class BitBangConnection {
             // its signaling socket for a few seconds.
             if (event.candidate && event.candidate.candidate) {
                 const cand = event.candidate.candidate;
-                if (this.debug) {
-                    // SDP candidate line: candidate:foundation comp proto prio addr port typ <type> ...
-                    const m = cand.match(/typ (\S+)/);
-                    console.log(`[Connection] local candidate: ${m ? m[1] : '?'} ${cand}`);
-                }
+                if (this.debug) console.log(`[Connection] local candidate: ${candType(cand)} ${cand}`);
                 // Trickle every candidate immediately, relay included. The
                 // direct-vs-relay bias lives on the device (it withholds
                 // relay-pair nomination), so the connector no longer delays
@@ -3460,8 +3433,7 @@ class BitBangConnection {
     handleRemoteCandidate(candidate) {
         if (this.debug) {
             const c = candidate?.candidate || '';
-            const m = c.match(/typ (\S+)/);
-            console.log(`[Connection] remote candidate: ${m ? m[1] : '?'} ${c}`);
+            console.log(`[Connection] remote candidate: ${candType(c)} ${c}`);
         }
         if (this.remoteDescriptionSet && this.pc) {
             this.pc.addIceCandidate(candidate).catch(() => {});
@@ -3489,11 +3461,10 @@ class BitBangConnection {
         }
     }
 
-    // Direct ICE hasn't connected within the first timeout window. Show the
-    // user a "Negotiating connection..." banner so they know the page hasn't
-    // stalled. Under single-phase ICE the relay candidate has already been
-    // trickled (or is about to be), so there is nothing to escalate here —
-    // this is purely reassurance UX.
+    // ICE hasn't connected within MESSAGE_TIMEOUT_MS. Say "Negotiating
+    // connection..." so the user knows the page hasn't stalled. Every
+    // candidate has been trickled already, so there is nothing to escalate:
+    // this is reassurance only.
     _reassureUser() {
         this._reassureTimer = null;
         if (this.pc && this.pc.connectionState === 'connected') return;
@@ -3503,10 +3474,10 @@ class BitBangConnection {
     // Fired once per session, the first time pc.connectionState reaches
     // 'connected'. DTLS is up by then; candidate-pair byte counters are
     // populated. We use this to:
-    //   (a) show the "TURN relay in use" banner if a relay pair has any
-    //       byte traffic (or if turn_unavailable was advertised);
-    //   (b) arm the 2-second loading-page hold so the banner is readable;
-    //   (c) start the data-budget / time-budget poll loop (Part 2).
+    //   (a) arm the relay's end timers if the session is relayed;
+    //   (b) on the first connection, say "TURN relay in use" if a relay pair
+    //       has any byte traffic, and arm the 2-second hold so that line (or
+    //       handleOffer's turn_unavailable one) is readable.
     async _onFirstConnected(pc) {
         const relayed = await this.relay.check(pc);
         // Arm the TTL-based end triggers if we're on a relay path (and the
@@ -3681,8 +3652,8 @@ class BitBangConnection {
 
     // Tear down the dead transport and reset per-connection state so the next
     // attempt re-runs _onFirstConnected (re-detects relay, re-arms TURN
-    // timers). The sessionId, iframe, SW registration, and window listener are
-    // deliberately left intact — they survive the transport swap.
+    // timers). The iframe, SW registration and window listener are left
+    // intact: they survive the transport swap.
     _teardownTransport() {
         // A redial waiting to fire would open a socket the reconnect loop does
         // not know about. The loop owns the socket from here.
@@ -3750,12 +3721,8 @@ class BitBangConnection {
                 return;
             }
 
-            // Transport benchmark -- see startBench()
-            const bench = this.benchStreams.get(frame.streamId);
-            if (bench) {
-                this.swsp.onArrived(frame, true);
-                if (frame.flags & FLAG_FIN) this.swsp.dropCredit(frame.streamId);
-                this.handleBenchFrame(frame, bench);
+            if (this.bench.has(frame.streamId)) {
+                this.bench.onFrame(frame);
                 return;
             }
 
@@ -3829,9 +3796,9 @@ class BitBangConnection {
         }
 
         if (msg.type === 'ready') {
-            // `server_version` tells us which SWSP version the listener
-            // is speaking. v2 listeners send just {type:'ready'} —
-            // serverVersion defaults to 2.
+            // The highest SWSP version the listener speaks. Every current
+            // listener (Go, ESP32, bitbang-python) sends it; one that doesn't
+            // is v2, which predates the field.
             this.serverVersion = msg.server_version || 2;
             // The version this session runs, which the listener fixed at
             // the first connect. A listener that predates negotiated_version
@@ -3996,9 +3963,6 @@ class BitBangConnection {
         this.swsp.sendControl({ type: 'auth', pin: msg.pin });
     }
 
-    // Send the connect handshake and wait for the device's 'ready' (plus the
-    // optional 2 s TURN banner hold). Shared by the initial connect and by a
-    // soft reconnect — everything here is safe to run on a rebuilt transport.
     // The connect message, for a whole device path (target included). The
     // device answers 'ready', or 'auth_required' for a path behind a PIN.
     //
@@ -4013,6 +3977,9 @@ class BitBangConnection {
         return this.swsp.sendControl({ type: 'connect', path, version: SWSP_VERSION });
     }
 
+    // Send the connect handshake and wait for the device's 'ready' (plus the
+    // optional 2 s TURN banner hold). Shared by the initial connect and by a
+    // soft reconnect: everything here is safe to run on a rebuilt transport.
     async _sendConnectAndAwaitReady() {
         this.sendConnect(this.targetPrefix() + this.frame.path);
 
@@ -4096,9 +4063,7 @@ class BitBangConnection {
         //
         // Kebab-case, unlike the rest of the browser's messages, because
         // device pages send these and we don't ship all of them: the CLI's
-        // cap bar, proxy page and HTTP landing page post these names, and a
-        // CLI already installed has to keep working against a new server.
-        // Never rename them.
+        // cap bar, proxy page and HTTP landing page post these names.
         window.addEventListener('message', (event) => {
             if (!this.frame.isFrom(event.source)) return;
             if (event.data?.type === 'bb-location') {
@@ -4333,7 +4298,6 @@ class BitBangConnection {
             streams: this.resolvedStreams,
             getStream: (name) => this.resolvedStreams[name],
             getDefaultStream: () => this.resolvedStreams[Object.keys(this.resolvedStreams)[0]],
-            pc: this.pc
         };
     }
 }

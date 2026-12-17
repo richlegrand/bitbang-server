@@ -43,14 +43,8 @@
     // One rule makes that safe: a mirror never writes back. The setter further
     // down forwards writes to the jar, because the app writing document.cookie
     // is a real change the jar has to hear about -- but mirror writes go round
-    // it, to the native setter.
-    //
-    // They used not to. The broadcast wrote each cookie as name=value;path=...
-    // with no expiry, that went through the forwarding setter, and the service
-    // worker stored it -- so after any Set-Cookie, every cookie in the jar, not
-    // only the one just set, came back without an expiry and never expired
-    // again. A device that logged someone out by letting a session cookie lapse
-    // went on receiving it.
+    // it (mirrorCookie). Otherwise the jar would hear every mirrored cookie
+    // back as an app write, and the broadcast carries the whole jar.
     //
     // The mirror is kept here, in this page, and document.cookie reads it --
     // never the browser's own document.cookie. That one holds whatever any
@@ -73,6 +67,13 @@
     // as it always was before.
     var overridden = false;
 
+    // The jar's rules, as label-sw.js's parseCookie, storeCookies and
+    // getCookieHeader apply them; this file can't load that one, so keep the
+    // two in step. An invalid Max-Age is ignored, Max-Age beats Expires, the
+    // lifetime is capped at 400 days, an empty or "" value deletes, and a
+    // path matches at a '/' boundary.
+    var MAX_COOKIE_LIFETIME_MS = 400 * 24 * 60 * 60 * 1000;
+
     function shadowSet(str) {
         var parts = String(str).split(';');
         var eq = parts[0].indexOf('=');
@@ -81,16 +82,32 @@
         var value = parts[0].slice(eq + 1).trim();
         var path = '/', expires = null;
         for (var i = 1; i < parts.length; i++) {
-            var a = parts[i].trim(), k = a.split('=')[0].toLowerCase(), v = a.slice(a.indexOf('=') + 1);
-            if (k === 'path' && v) path = v;
-            else if (k === 'max-age') expires = Date.now() + (parseInt(v, 10) || 0) * 1000;
-            else if (k === 'expires' && expires === null) {
-                var t = Date.parse(v);
+            var a = parts[i].trim(), ae = a.indexOf('=');
+            var k = (ae < 0 ? a : a.slice(0, ae)).trim().toLowerCase();
+            var v = ae < 0 ? undefined : a.slice(ae + 1).trim();
+            if (k === 'path') {
+                path = v || '/';
+            } else if (k === 'max-age') {
+                var sec = parseInt(v, 10);
+                if (!isNaN(sec)) expires = Date.now() + sec * 1000;
+            } else if (k === 'expires' && expires === null) {
+                var t = new Date(v).getTime();
                 if (!isNaN(t)) expires = t;
             }
         }
-        if (value === '' || (expires !== null && expires <= Date.now())) delete shadow[name];
-        else shadow[name] = { value: value, path: path, expires: expires };
+        if (expires !== null) expires = Math.min(expires, Date.now() + MAX_COOKIE_LIFETIME_MS);
+        if (value === '' || value === '""' || (expires !== null && expires <= Date.now())) {
+            delete shadow[name];
+        } else {
+            shadow[name] = { value: value, path: path, expires: expires };
+        }
+    }
+
+    function pathMatches(here, path) {
+        if (here.indexOf(path) !== 0) return false;
+        if (path.charAt(path.length - 1) === '/') return true;
+        var rest = here.slice(path.length);
+        return rest === '' || rest.charAt(0) === '/';
     }
 
     function shadowGet() {
@@ -98,7 +115,7 @@
         for (var name in shadow) {
             var c = shadow[name];
             if (c.expires !== null && c.expires <= now) continue;
-            if (here.indexOf(c.path) !== 0) continue;
+            if (!pathMatches(here, c.path)) continue;
             out.push(name + '=' + c.value);
         }
         return out.join('; ');
@@ -137,9 +154,7 @@
                 set: function(value) {
                     shadowSet(value);
                     var sw = navigator.serviceWorker && navigator.serviceWorker.controller;
-                    if (sw && window.__bbJarKey) {
-                        sw.postMessage({ type: 'cookie_write', value: String(value) });
-                    }
+                    if (sw) sw.postMessage({ type: 'cookie_write', value: String(value) });
                 },
                 configurable: true,
             });
@@ -155,25 +170,14 @@
     }
 
     // The broadcast. A BroadcastChannel is per origin, so only this device's
-    // pages hear it. Expiry is carried through, so the mirror is faithful as
-    // well as harmless.
+    // pages hear it. Strings ready to write (mirrorStrings in label-sw.js),
+    // expiry included, so the mirror is faithful as well as harmless.
     try {
         var cookieChannel = new BroadcastChannel('bitbang-cookies');
         cookieChannel.onmessage = function(event) {
-            var d = event.data || {};
-            if (d.jarKey !== window.__bbJarKey) return;
-            // Strings ready to write (mirrorStrings in label-sw.js). A
-            // worker from before that sent the jar's objects instead, and
-            // can still be the one running for a moment after a deploy.
-            var cookies = d.cookies || [];
+            var cookies = (event.data && event.data.cookies) || [];
             for (var i = 0; i < cookies.length; i++) {
-                var c = cookies[i];
-                if (typeof c === 'string') { mirrorCookie(c); continue; }
-                var s = c.name + '=' + c.value + ';path=' + c.path;
-                if (typeof c.expires === 'number') {
-                    s += ';expires=' + new Date(c.expires).toUTCString();
-                }
-                mirrorCookie(s);
+                if (typeof cookies[i] === 'string') mirrorCookie(cookies[i]);
             }
         };
     } catch (e) {}
