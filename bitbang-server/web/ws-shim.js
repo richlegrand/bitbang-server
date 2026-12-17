@@ -9,10 +9,10 @@
  * page -- uses postMessage. The whole vocabulary, with SocketBridge in
  * connection.js as the other end:
  *
- *   iframe -> parent  ws_open    { openId, pathname, cookies }
+ *   iframe -> parent  ws_open    { nonce, openId, pathname, cookies }
  *                     ws_send    { streamId, data, isText }
  *                     ws_close   { streamId, code, reason }
- *   parent -> iframe  ws_assign  { openId, streamId }
+ *   parent -> iframe  ws_assign  { nonce, openId, streamId }
  *                     ws_opened  { streamId }
  *                     ws_message { streamId, data }
  *                     ws_closed  { streamId, code, reason }
@@ -33,6 +33,15 @@
     // socket that asked for it, even with two opened to one path.
     const opening = new Map();
     let nextOpenId = 1;
+
+    // This page load's own id, sent with every ws_open and echoed in
+    // ws_assign. The frame's window outlives its pages and openIds restart
+    // at 1 on each, so without it an answer meant for the previous page
+    // could land on a socket of this one. The connection frame reads it here
+    // too, to tell this page's ws_open from one its predecessor left behind.
+    const NONCE = Array.from(crypto.getRandomValues(new Uint32Array(2)),
+        (n) => n.toString(36)).join('-');
+    Object.defineProperty(window, '__bbSocketNonce', { value: NONCE });
 
     // askPort in runtime-common.js, which a device page can't load: post msg
     // to target with a port for the answer, and resolve with the answer's
@@ -67,9 +76,10 @@
     // Messages from the connection frame.
     window.addEventListener('message', (event) => {
         if (event.source !== parent) return;
-        const { type, openId, streamId, data, code, reason } = event.data || {};
+        const { type, nonce, openId, streamId, data, code, reason } = event.data || {};
 
         if (type === 'ws_assign') {
+            if (nonce !== NONCE) return;
             const ws = opening.get(openId);
             if (!ws) return;
             opening.delete(openId);
@@ -175,7 +185,7 @@
                 if (this._readyState === NativeWebSocket.CLOSED) return;
                 opening.set(openId, this);
                 log('ws_open posted', pathname, 'cookies.len=' + cookies.length);
-                parent.postMessage({ type: 'ws_open', openId, pathname, cookies }, ORIGIN);
+                parent.postMessage({ type: 'ws_open', nonce: NONCE, openId, pathname, cookies }, ORIGIN);
             });
         }
 

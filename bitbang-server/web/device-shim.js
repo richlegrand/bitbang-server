@@ -55,12 +55,15 @@
     // the label host has been visited top-level, which it never is; the mirror
     // was first kept here for that.)
     //
-    // name -> { value, path, expires }. The mirror is a convenience for app
+    // A list of { name, value, path, expires }, one per name and path, as in
+    // the worker's jar. The mirror is a convenience for app
     // code that reads cookies itself; requests carry the jar's cookies
     // whatever happens here.
 
     var nativeCookie = Object.getOwnPropertyDescriptor(Document.prototype, 'cookie');
-    var shadow = {};
+    // The mirror, as the jar holds its cookies: one per name and path, a
+    // rewritten one moved to the end.
+    var shadow = [];
 
     // Whether document.cookie below reads the mirror. Where it can't be
     // installed, document.cookie stays native and the mirror is written there,
@@ -69,17 +72,19 @@
 
     // The jar's rules, as label-sw.js's parseCookie, storeCookies and
     // getCookieHeader apply them; this file can't load that one, so keep the
-    // two in step. An invalid Max-Age is ignored, Max-Age beats Expires, the
-    // lifetime is capped at 400 days, an empty or "" value deletes, and a
-    // path matches at a '/' boundary.
+    // two in step. Name and value are kept untrimmed, a cookie is keyed by
+    // name and path, an invalid Max-Age is ignored, Max-Age beats Expires,
+    // the lifetime is capped at 400 days, an empty or "" value deletes, a
+    // path matches at a '/' boundary, and longer paths are read first.
     var MAX_COOKIE_LIFETIME_MS = 400 * 24 * 60 * 60 * 1000;
 
     function shadowSet(str) {
         var parts = String(str).split(';');
-        var eq = parts[0].indexOf('=');
+        var nameValue = parts[0].trim();
+        var eq = nameValue.indexOf('=');
         if (eq < 0) return;
-        var name = parts[0].slice(0, eq).trim();
-        var value = parts[0].slice(eq + 1).trim();
+        var name = nameValue.slice(0, eq);
+        var value = nameValue.slice(eq + 1);
         var path = '/', expires = null;
         for (var i = 1; i < parts.length; i++) {
             var a = parts[i].trim(), ae = a.indexOf('=');
@@ -96,11 +101,14 @@
             }
         }
         if (expires !== null) expires = Math.min(expires, Date.now() + MAX_COOKIE_LIFETIME_MS);
-        if (value === '' || value === '""' || (expires !== null && expires <= Date.now())) {
-            delete shadow[name];
-        } else {
-            shadow[name] = { value: value, path: path, expires: expires };
+        for (var j = 0; j < shadow.length; j++) {
+            if (shadow[j].name === name && shadow[j].path === path) {
+                shadow.splice(j, 1);
+                break;
+            }
         }
+        if (value === '' || value === '""' || (expires !== null && expires <= Date.now())) return;
+        shadow.push({ name: name, value: value, path: path, expires: expires });
     }
 
     function pathMatches(here, path) {
@@ -111,14 +119,13 @@
     }
 
     function shadowGet() {
-        var now = Date.now(), here = location.pathname, out = [];
-        for (var name in shadow) {
-            var c = shadow[name];
-            if (c.expires !== null && c.expires <= now) continue;
-            if (!pathMatches(here, c.path)) continue;
-            out.push(name + '=' + c.value);
-        }
-        return out.join('; ');
+        var now = Date.now(), here = location.pathname;
+        var valid = shadow.filter(function(c) {
+            return (c.expires === null || c.expires > now) && pathMatches(here, c.path);
+        });
+        // Stable, so cookies of one path length stay in the order they were set.
+        valid.sort(function(a, b) { return b.path.length - a.path.length; });
+        return valid.map(function(c) { return c.name + '=' + c.value; }).join('; ');
     }
 
     // Write the mirror without forwarding. Where the forwarding accessor could

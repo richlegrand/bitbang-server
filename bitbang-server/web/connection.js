@@ -389,6 +389,12 @@ const RECONNECT_SLOW_MS = 30000;
 const TURN_RENEW_LEAD_MS = 30_000;
 // How often a hidden page that is due to renew looks again, until expiry.
 const TURN_RENEW_RECHECK_MS = 5000;
+// How long a relayed session may sit in ICE 'disconnected' before it is
+// rebuilt. The relay dropping the allocation (its credential or quota run
+// out, sometimes ahead of the page's own end timers) shows first as
+// 'disconnected', with 'failed' some 10 s or more behind it. An ordinary
+// blip recovers well inside this.
+const RELAY_LOSS_GRACE_MS = 4000;
 
 // How often to tell the service worker it is busy while a proxied request is
 // open (ProxyRequests.keepWorkerAlive). label-sw.js holds itself for KEEPALIVE_HOLD_MS (25s) per
@@ -1759,6 +1765,14 @@ class SocketBridge {
         try { return page.document || null; } catch (e) { return null; }
     }
 
+    // The nonce ws-shim.js minted for the frame's current document, which
+    // every ws_open it posts carries. A ws_open the frame's previous page
+    // posted can be handled after the next one has taken over, and only the
+    // nonce tells the two apart.
+    static nonceOf(page) {
+        try { return page.__bbSocketNonce; } catch (e) { return undefined; }
+    }
+
     // A message from ws-shim.js in the content frame (`page`, its window).
     onPageMessage(msg, page) {
         if (!msg || !msg.type?.startsWith('ws_')) return;
@@ -1769,10 +1783,18 @@ class SocketBridge {
     }
 
     open(msg, page) {
+        // From a page that has gone. Its socket went with it, so the device
+        // never hears of it, and the page now in the frame isn't told.
+        if (!msg.nonce || msg.nonce !== SocketBridge.nonceOf(page)) {
+            if (this.debug) console.log(`[Connection] ws_open ${msg.pathname} dropped, its page has gone`);
+            return;
+        }
         const streamId = this.swsp.newStreamId();
-        // The shim matches a socket still waiting by openId, and everything
-        // after by streamId, so the id goes back first, whatever follows.
-        const assign = () => SocketBridge.post(page, { type: 'ws_assign', openId: msg.openId, streamId });
+        // The shim matches a socket still waiting by nonce and openId, and
+        // everything after by streamId, so the id goes back first, whatever
+        // follows.
+        const assign = () => SocketBridge.post(page,
+            { type: 'ws_assign', nonce: msg.nonce, openId: msg.openId, streamId });
         const refuse = (code, reason) => {
             assign();
             SocketBridge.post(page, { type: 'ws_closed', streamId, code, reason });
@@ -3336,13 +3358,25 @@ class BitBangConnection {
         // A new peer connection is a new establishment to report.
         this.path.reset();
 
+        // A relayed session is rebuilt once ICE has stayed 'disconnected'
+        // for RELAY_LOSS_GRACE_MS (see there). A direct one waits for
+        // 'failed', in onconnectionstatechange.
+        let relayLossTimer = null;
         pc.oniceconnectionstatechange = () => {
             if (this.debug) console.log(`[Connection] iceConnectionState -> ${pc.iceConnectionState}`);
             this.path.onIceState(pc);
 
-            if (this._wasConnected && this.relay.usingRelay
-                && (pc.iceConnectionState === 'failed' || pc.iceConnectionState === 'disconnected')) {
+            clearTimeout(relayLossTimer);
+            relayLossTimer = null;
+            if (!this._wasConnected || !this.relay.usingRelay) return;
+            if (pc.iceConnectionState === 'failed') {
                 this.reconnector.start();
+            } else if (pc.iceConnectionState === 'disconnected') {
+                relayLossTimer = setTimeout(() => {
+                    if (this.pc === pc && pc.iceConnectionState === 'disconnected') {
+                        this.reconnector.start();
+                    }
+                }, RELAY_LOSS_GRACE_MS);
             }
         };
 

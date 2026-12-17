@@ -36,6 +36,7 @@ function session(version, prefix = '') {
     swsp.version = version;
     const sockets = new SocketBridge(swsp, { targetPrefix: () => prefix }, false);
     const page = {
+        __bbSocketNonce: 'n1',
         posted: [],
         postMessage(msg, origin) { this.posted.push({ msg, origin }); },
         types() { return this.posted.map((p) => p.msg.type); },
@@ -46,7 +47,7 @@ function session(version, prefix = '') {
         controls: () => dc.frames.filter((f) => f.streamId === 0).map((f) => decode(f.payload)),
         frames: (streamId) => dc.frames.filter((f) => f.streamId === streamId),
         open(pathname, extra = {}) {
-            sockets.onPageMessage({ type: 'ws_open', openId: 'o1', pathname, ...extra }, page);
+            sockets.onPageMessage({ type: 'ws_open', nonce: 'n1', openId: 'o1', pathname, ...extra }, page);
             return page.posted.findLast((p) => p.msg.type === 'ws_assign').msg.streamId;
         },
         device(streamId, flags, payload) {
@@ -66,7 +67,7 @@ test('opening a socket sends its SYN, with the target put back on its path', () 
     });
     // To the page's own origin, and opened only once the device says so.
     assert.deepEqual(s.page.posted, [{
-        msg: { type: 'ws_assign', openId: 'o1', streamId: 1 }, origin: 'https://label.bitba.ng',
+        msg: { type: 'ws_assign', nonce: 'n1', openId: 'o1', streamId: 1 }, origin: 'https://label.bitba.ng',
     }]);
     s.device(1, FLAG_SYN, new ArrayBuffer(0));
     assert.deepEqual(s.page.last(), { type: 'ws_opened', streamId: 1 });
@@ -208,4 +209,26 @@ test('a reset or a lost channel closes the page\'s sockets', () => {
     s.sockets.closeAll();
     assert.deepEqual(s.page.last(), { type: 'ws_closed', streamId: b, code: 1006, reason: '' });
     assert.equal(s.sockets.has(b), false);
+});
+
+test('a ws_open from a page the frame has left opens nothing, and isn\'t answered', () => {
+    const s = session(4);
+    s.page.__bbSocketNonce = 'n2';  // the next page has taken over
+    s.sockets.onPageMessage({ type: 'ws_open', nonce: 'n1', openId: 1, pathname: '/ws' }, s.page);
+    s.sockets.onPageMessage({ type: 'ws_open', openId: 1, pathname: '/ws' }, s.page);
+    assert.deepEqual(s.page.posted, []);
+    assert.equal(s.dc.frames.length, 0);
+});
+
+test('a page\'s load ends the streams an earlier page opened, and keeps its own', async () => {
+    const s = session(4);
+    s.page.document = 'old';
+    const gone = s.open('/ws');
+    s.page.document = 'new';
+    const kept = s.open('/ws');
+    s.sockets.closeGone('new');
+    await settle();
+    assert.equal(s.sockets.has(gone), false);
+    assert.equal(s.sockets.has(kept), true);
+    assert.deepEqual(s.frames(gone).map((f) => f.flags), [FLAG_SYN, FLAG_FIN]);
 });

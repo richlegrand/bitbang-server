@@ -33,9 +33,10 @@ import (
 )
 
 // AuthDomain is the domain separation tag prepended to challenge nonces
-// before signing. Must match bitbang-cli's identity.AuthDomain and
-// bitbang-python's identity.AUTH_DOMAIN. A mismatch fails every signature
-// check against that implementation, with no other symptom.
+// before signing. Must match bitbang-cli's identity.AuthDomain, the only
+// signer left. A mismatch fails every signature check against it, with no
+// other symptom. The server no longer challenges devices, so nothing on the
+// connection path signs or verifies today.
 var AuthDomain = []byte("bitbang-auth-v1:")
 
 // MinRSAKeySize is the smallest RSA modulus we accept (NIST SP 800-57 floor).
