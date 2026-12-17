@@ -371,7 +371,9 @@ class PairingFlow {
         this.pc = new RTCPeerConnection(config);
 
         this.pc.onicecandidate = (e) => {
-            if (!e.candidate) return;
+            // Firefox's empty end-of-candidates too, which aiortc fails on
+            // (as in connection.js).
+            if (!e.candidate?.candidate) return;
             const m = { type: 'candidate', candidate: e.candidate };
             if (this.ws.readyState === WebSocket.OPEN && this.remoteSet) this.ws.send(JSON.stringify(m));
             else this.candidateQueue.pushLocal(m);

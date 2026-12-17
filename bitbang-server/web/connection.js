@@ -1470,11 +1470,10 @@ class ProxyRequests {
         let timeout;
         const resetTimeout = () => {
             clearTimeout(timeout);
-            timeout = setTimeout(() => {
-                this.pending.delete(streamId);
-                this.swsp.resetStream(streamId, 'timeout', 'no response within 30s');
-                responsePort.postMessage({ type: 'proxy_error', message: 'Request timeout' });
-            }, 30000);
+            timeout = setTimeout(() => this.finish(streamId, {
+                error: 'Request timeout',
+                reset: { code: 'timeout', message: 'no response within 30s' },
+            }), 30000);
             /* Kept on the entry too, which is the one other code clears: it
                held the first timer's id for good, so after a reset, clearing
                req.timeout cleared a timer that had already been replaced. */
@@ -1534,9 +1533,7 @@ class ProxyRequests {
         try {
             this.swsp.send(streamId, FLAG_SYN, JSON.stringify(requestMeta));
         } catch (e) {
-            this.swsp.dropCredit(streamId);
-            responsePort.postMessage({ type: 'proxy_error', message: 'Failed to start upload' });
-            this.progress.postMessage({ type: 'uploadFailed' });
+            this.finish(streamId, { error: 'Failed to start upload' });
             return;
         }
 
@@ -1550,9 +1547,7 @@ class ProxyRequests {
         const failUpload = (msg) => {
             if (failed) return;
             failed = true;
-            this.pending.delete(streamId);
-            responsePort.postMessage({ type: 'proxy_error', message: msg });
-            this.progress.postMessage({ type: 'uploadFailed' });
+            this.finish(streamId, { error: msg });
         };
 
         const isOpen = () => this.swsp.open;
@@ -1703,14 +1698,25 @@ class ProxyRequests {
         }
     }
 
-    // The device reset one request's stream.
-    onReset(streamId, why) {
+    // End a request that failed. Its timer, entry and credit go, the worker
+    // hears `error`, and an upload says so on its own channel too. `reset`
+    // ({ code, message }) also tells the device, in a v4 session. Returns
+    // false if the request had already ended.
+    finish(streamId, { error, reset } = {}) {
         const req = this.pending.get(streamId);
-        if (!req) return;
+        if (!req) return false;
         clearTimeout(req.timeout);
         this.pending.delete(streamId);
-        req.responsePort.postMessage({ type: 'proxy_error', message: why });
+        if (reset) this.swsp.resetStream(streamId, reset.code, reset.message);
+        this.swsp.dropCredit(streamId);
+        try { req.responsePort.postMessage({ type: 'proxy_error', message: error }); } catch (e) {}
         if (req.isUpload) this.progress.postMessage({ type: 'uploadFailed' });
+        return true;
+    }
+
+    // The device reset one request's stream.
+    onReset(streamId, why) {
+        this.finish(streamId, { error: why });
     }
 
     // The channel every request was on has gone. One sent on it can never be
@@ -1722,13 +1728,7 @@ class ProxyRequests {
     // the caller hears at once and its next request goes out on the new
     // channel.
     failAll(message) {
-        for (const [, req] of this.pending) {
-            clearTimeout(req.timeout);
-            try { req.responsePort.postMessage({ type: 'proxy_error', message }); } catch (e) {}
-            // An upload says so on its own channel as well, as failUpload does.
-            if (req.isUpload) this.progress.postMessage({ type: 'uploadFailed' });
-        }
-        this.pending.clear();
+        for (const streamId of [...this.pending.keys()]) this.finish(streamId, { error: message });
     }
 }
 
@@ -1765,6 +1765,12 @@ class SocketBridge {
     // To the page, which is this origin's: a frame that has navigated
     // somewhere else doesn't get a socket's traffic.
     static post(page, msg) { page.postMessage(msg, location.origin); }
+
+    // The document a socket belongs to. The frame's window stays the same
+    // object across navigations, so it can't say which page opened what.
+    static documentOf(page) {
+        try { return page.document || null; } catch (e) { return null; }
+    }
 
     // A message from ws-shim.js in the content frame (`page`, its window).
     onPageMessage(msg, page) {
@@ -1807,7 +1813,7 @@ class SocketBridge {
                 cookies: msg.cookies || '',
             };
         }
-        this.streams.set(streamId, { page, kind });
+        this.streams.set(streamId, { page, kind, doc: SocketBridge.documentOf(page) });
         assign();
         this.swsp.openCredit(streamId);
         this.swsp.send(streamId, FLAG_SYN, JSON.stringify(syn));
@@ -1840,6 +1846,9 @@ class SocketBridge {
     send(msg) {
         const s = this.streams.get(msg.streamId);
         if (!s) return;
+        // ws-shim.js sends binary as an ArrayBuffer. Anything else is dropped
+        // rather than sent as the wrong bytes.
+        if (!msg.isText && !(msg.data instanceof ArrayBuffer)) return;
         const bytes = msg.isText ? new TextEncoder().encode(msg.data) : new Uint8Array(msg.data);
 
         if (s.kind === 'bitbang') {
@@ -1999,6 +2008,20 @@ class SocketBridge {
             SocketBridge.post(s.page, { type: 'ws_closed', streamId, code: 1006, reason: '' });
         }
         this.streams.clear();
+    }
+
+    // The frame loaded `doc`. Sockets an earlier page opened went with it,
+    // so their streams are ended on the device too, behind anything they
+    // were still sending. Nobody is left to tell. A page's own sockets,
+    // opened while it parsed, stay.
+    closeGone(doc) {
+        for (const [streamId, s] of this.streams) {
+            if (!s.doc || s.doc === doc) continue;
+            this.streams.delete(streamId);
+            if (this.debug) console.log(`[Connection] closing stream ${streamId}, its page has gone`);
+            this.swsp.queueOnStream(s, streamId, [[FLAG_FIN, new Uint8Array(0)]])
+                .then(() => this.swsp.dropCredit(streamId));
+        }
     }
 }
 
@@ -2439,6 +2462,7 @@ class BitBangConnection {
         this.frame = new ContentFrame({ devicePath, deviceSearch, deviceHash }, {
             targetPrefix: () => this.targetPrefix(),
             loaded: (iframe) => {
+                this.sockets.closeGone(SocketBridge.documentOf(iframe.contentWindow));
                 this.wireStreams(iframe);
                 if (this.connectionUI) this.connectionUI.style.display = 'none';
             },
@@ -2877,8 +2901,10 @@ class BitBangConnection {
 
     // Append one line to the connection log — a plain append-only terminal:
     // one element, one font. Never replaces or clears a message.
+    // The tab title follows it only until the device's page first loads,
+    // after which the title is the page's own.
     _print(msg) {
-        tabTitle.setPage(msg);
+        if (!this._transportReady) tabTitle.setPage(msg);
         if (!this.statusEl) return;
         const line = document.createElement('div');
         line.textContent = msg;
@@ -3094,14 +3120,17 @@ class BitBangConnection {
             this.verifyNonceHash = null;
             this.deviceVerified = false;
 
-            this.ws.onopen = () => {
+            // Every handler below works on `ws`, and only while it is still
+            // the current socket: a redial or a teardown can replace this.ws.
+            ws.onopen = () => {
+                if (ws !== this.ws) return;
                 // !relay tells the server to skip TURN withholding and
                 // include relay credentials in the initial offer (legacy
                 // behavior). !norelay also disables the fallback (handled
                 // in createPeerConnection by dropping iceServers entirely).
                 const flags = parseUrlFlags();
                 const forceRelay = !!flags.relay && !flags.norelay;
-                this.ws.send(JSON.stringify({
+                ws.send(JSON.stringify({
                     type: 'request',
                     uid: this.uid,
                     force_relay: forceRelay,
@@ -3109,8 +3138,10 @@ class BitBangConnection {
                 this._printDebug(STATUS.WAITING_OFFER);
             };
 
-            this.ws.onmessage = async (event) => {
-                const msg = JSON.parse(event.data);
+            ws.onmessage = async (event) => {
+                if (ws !== this.ws) return;
+                const msg = this._parseSignaling(event.data);
+                if (!msg || this._onSignalingNotice(msg)) return;
                 if (msg.type === 'offer') {
                     // Single-phase ICE: the device sends exactly one offer per
                     // session (TURN creds are stamped on it up front, no ICE
@@ -3121,7 +3152,7 @@ class BitBangConnection {
                     }
                     clearTimeout(offerTimeout);
                     try {
-                        await this.handleOffer(msg);
+                        await this.handleOffer(msg, ws);
                     } catch (e) {
                         reject(e);
                         return;
@@ -3129,10 +3160,6 @@ class BitBangConnection {
                     resolve();
                 } else if (msg.type === 'candidate') {
                     this.handleRemoteCandidate(msg.candidate);
-                } else if (msg.type === 'device_up') {
-                    this._onDeviceBoot(msg.boot);
-                } else if (msg.type === 'build_stamp') {
-                    this._onBuildStamp(msg.build);
                 } else if (msg.type === 'error') {
                     clearTimeout(offerTimeout);
                     // reject() is a no-op once the connect promise has
@@ -3145,12 +3172,12 @@ class BitBangConnection {
                 }
             };
 
-            this.ws.onerror = () => {
+            ws.onerror = () => {
                 clearTimeout(offerTimeout);
                 reject(new Error('WebSocket connection failed'));
             };
 
-            this.ws.onclose = () => {
+            ws.onclose = () => {
                 // A clean close (e.g. the signaling server restarting) fires
                 // no 'error' event -- without this, a setup in progress would
                 // ride out its full timeout instead of failing fast. Once
@@ -3177,7 +3204,8 @@ class BitBangConnection {
         });
     }
 
-    async handleOffer(msg) {
+    // `ws` is the socket the offer came on, which the answer goes back on.
+    async handleOffer(msg, ws) {
         // Bidirectional verify, part 1: the offer carries the device's
         // pubkey alongside the SDP. bitba.ng's page checks hash(pubkey) ===
         // uid before it proves anything (askProof) -- a rogue server can't
@@ -3201,7 +3229,7 @@ class BitBangConnection {
         // (no TURN server in iceServers + relay-only policy = no candidates),
         // so _onFirstConnected won't ever fire and the user would otherwise
         // get no feedback at all.
-        if (this._turnUnavailable) {
+        if (this._turnUnavailable && !this._transportReady) {
             this._print('Relay server (TURN) is at capacity. Connection may fail — please try again later.');
         }
         // A renewal is a reconnect the session did not need yet. Relay-only
@@ -3253,10 +3281,11 @@ class BitBangConnection {
         const proof = await askProof(msg.device_pubkey, localFingerprint, msg.challenge);
         this.verifyNonceHash = proof.nonce_hash;
         const encryptedRequest = proof.encrypted_request;
-        // The socket may have gone while bitba.ng's page worked.
-        if (!this.ws) throw new Error('WebSocket closed');
+        // The socket may have gone, or been replaced, while bitba.ng's page
+        // worked.
+        if (ws !== this.ws || ws.readyState !== WebSocket.OPEN) throw new Error('WebSocket closed');
 
-        this.ws.send(JSON.stringify({
+        ws.send(JSON.stringify({
             type: 'answer',
             uid: this.uid,
             sdp: this.pc.localDescription.sdp,
@@ -3265,14 +3294,16 @@ class BitBangConnection {
         this.answerSent = true;
 
         // Flush buffered local candidates, now that they follow the answer.
-        this.candidateQueue.drainLocal(m => this.ws.send(JSON.stringify(m)));
+        this.candidateQueue.drainLocal(m => ws.send(JSON.stringify(m)));
 
         // Reassurance banner: if the connection still isn't up after
         // MESSAGE_TIMEOUT_MS, show "Negotiating connection..." so the user
         // knows the page hasn't stalled. Under single-phase ICE the relay
         // candidate trickles on its own after the same delay, so there is no
-        // separate escalation step to arm.
-        this._reassureTimer = setTimeout(() => this._reassureUser(), MESSAGE_TIMEOUT_MS);
+        // separate escalation step to arm. A reconnect has its own strip.
+        if (!this._transportReady) {
+            this._reassureTimer = setTimeout(() => this._reassureUser(), MESSAGE_TIMEOUT_MS);
+        }
     }
 
     createPeerConnection(iceServers) {
@@ -3478,6 +3509,12 @@ class BitBangConnection {
     //   (c) start the data-budget / time-budget poll loop (Part 2).
     async _onFirstConnected(pc) {
         const relayed = await this.relay.check(pc);
+        // Arm the TTL-based end triggers if we're on a relay path (and the
+        // credential says when it expires). Direct paths skip both.
+        if (relayed) this.relay.armEndTimers();
+        // On a reconnect the device's page is already showing: no message
+        // to read and nothing to hold.
+        if (this._transportReady) return;
         if (relayed) {
             this._print('Using temporary relay (TURN) — direct peer-to-peer was not possible.');
             this._turnHoldPromise = new Promise(r => setTimeout(r, 2000));
@@ -3486,9 +3523,6 @@ class BitBangConnection {
             // the visible message survives iframe handoff for ~2 s.
             this._turnHoldPromise = new Promise(r => setTimeout(r, 2000));
         }
-        // Arm the TTL-based end triggers if we're on a relay path (and the
-        // credential says when it expires). Direct paths skip both.
-        if (relayed) this.relay.armEndTimers();
     }
 
     // A device registered for our UID, and this is which run of its firmware.
@@ -3596,6 +3630,26 @@ class BitBangConnection {
         }, delay);
     }
 
+    // A message from a signaling socket, or null if it isn't a JSON object.
+    _parseSignaling(data) {
+        try {
+            const msg = JSON.parse(data);
+            return msg && typeof msg === 'object' ? msg : null;
+        } catch (e) {
+            console.warn('[Connection] signaling message is not JSON, ignoring');
+            return null;
+        }
+    }
+
+    // What either signaling socket can be told outside a session: a device
+    // coming back, a new build. Returns whether msg was one of those.
+    _onSignalingNotice(msg) {
+        if (msg.type === 'device_up') this._onDeviceBoot(msg.boot);
+        else if (msg.type === 'build_stamp') this._onBuildStamp(msg.build);
+        else return false;
+        return true;
+    }
+
     // A control socket, not a session. It never sends `request`, so the device
     // is not asked for an offer and nothing about the running session changes.
     // It is there to be told things: a new build, a device coming back.
@@ -3615,10 +3669,8 @@ class BitBangConnection {
         if (this.debug) console.log('[Connection] redialing signaling');
 
         ws.onmessage = (event) => {
-            let msg;
-            try { msg = JSON.parse(event.data); } catch { return; }
-            if (msg.type === 'device_up') this._onDeviceBoot(msg.boot);
-            else if (msg.type === 'build_stamp') this._onBuildStamp(msg.build);
+            const msg = this._parseSignaling(event.data);
+            if (msg) this._onSignalingNotice(msg);
         };
         ws.onclose = () => {
             if (ws !== this.ws) return;       // torn down or replaced
@@ -3687,7 +3739,9 @@ class BitBangConnection {
 
             // StreamId 0 is reserved for control messages (connect/ready/auth)
             if (frame.streamId === 0) {
-                this.handleControlMessage(frame);
+                // Async, so its failures land here rather than in the try.
+                this.handleControlMessage(frame)
+                    .catch((e) => console.error('[Connection] control message failed:', e));
                 return;
             }
 
@@ -3727,8 +3781,14 @@ class BitBangConnection {
     async handleControlMessage(frame) {
         if (!(frame.flags & FLAG_SYN)) return;
 
-        const text = new TextDecoder().decode(frame.payload);
-        const msg = JSON.parse(text);
+        let msg;
+        try {
+            msg = JSON.parse(new TextDecoder().decode(frame.payload));
+        } catch (e) {
+            console.warn('[Connection] control message is not JSON, ignoring');
+            return;
+        }
+        if (!msg || typeof msg !== 'object') return;
 
         // verify_nonce_hash must be the very first control message we see
         // on a freshly-opened data channel. Until it lands and matches the
@@ -3912,13 +3972,15 @@ class BitBangConnection {
         this.frame.hide();
         if (this.connectionUI) {
             this.connectionUI.className = '';
+            // The message can be the device's, so it goes in as text.
             this.connectionUI.innerHTML = `
-                <div style="font-size: 14px; margin-bottom: 12px;">${message}</div>
+                <div id="bb-reload-msg" style="font-size: 14px; margin-bottom: 12px;"></div>
                 <button id="bb-reload-btn"
                         style="padding: 6px 14px; font-size: 14px; border: 1px solid var(--bb-line);
                                border-radius: 3px; background: none; color: inherit;
                                cursor: pointer;">Reload</button>
             `;
+            document.getElementById('bb-reload-msg').textContent = String(message);
             this.connectionUI.style.display = '';
             document.getElementById('bb-reload-btn').onclick = () => reloadTab();
         }

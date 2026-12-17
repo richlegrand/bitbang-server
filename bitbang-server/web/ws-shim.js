@@ -118,6 +118,18 @@
         }, 0);
     }
 
+    // A copy of binary data's bytes, taken at send() time as a real
+    // WebSocket does, so a page that reuses or transfers its buffer right
+    // after sending still sends what it meant. A view is copied from its own
+    // window on the buffer. A Blob can only be read later, so it stays as is.
+    function snapshot(data) {
+        if (ArrayBuffer.isView(data)) {
+            return data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength);
+        }
+        if (data instanceof ArrayBuffer) return data.slice(0);
+        return data;
+    }
+
     function log(msg, ...args) {
         if (!window.__bbDebug) return;
         console.log('[ws-shim] ' + msg, ...args);
@@ -169,12 +181,27 @@
                 throw new DOMException('WebSocket is not open', 'InvalidStateError');
             }
             const isText = typeof data === 'string';
-            parent.postMessage({
-                type: 'ws_send',
-                streamId: this._streamId,
-                data,
-                isText
-            }, ORIGIN);
+            const streamId = this._streamId;
+            const bytes = isText ? data : snapshot(data);
+            this._post(async () => ({
+                type: 'ws_send', streamId, isText,
+                data: bytes instanceof Blob ? await bytes.arrayBuffer() : bytes,
+            }));
+        }
+
+        // Post to the bootstrap behind anything already on its way. A Blob
+        // takes a turn to read, and a send or close after it must wait. A
+        // Blob that can't be read fails the socket, as a real one would,
+        // rather than leave a gap in the stream.
+        _post(make, evenIfBroken = false) {
+            this._outbox = (this._outbox || Promise.resolve())
+                .then(() => (this._broken && !evenIfBroken) ? null : make())
+                .then((msg) => { if (msg) parent.postMessage(msg, ORIGIN); })
+                .catch((e) => {
+                    log('send failed', e);
+                    this._broken = true;
+                    this.close(1011, 'send failed');
+                });
         }
 
         close(code, reason) {
@@ -194,16 +221,17 @@
             }
             // Open: the bootstrap answers with ws_closed, and that fires close.
             this._readyState = NativeWebSocket.CLOSING;
-            parent.postMessage({
+            const msg = {
                 type: 'ws_close',
                 streamId: this._streamId,
                 code: code || 1000,
                 reason: reason || ''
-            }, ORIGIN);
+            };
+            this._post(() => msg, true);
         }
 
-        // Sends are posted to the bootstrap, not queued here, so nothing is
-        // ever buffered. No subprotocol or extension is negotiated with the
+        // Sends are posted to the bootstrap, held here only while a Blob is
+        // read, so bufferedAmount stays 0. No subprotocol or extension is negotiated with the
         // device, and '' is what a real WebSocket reports when none is.
         get bufferedAmount() { return 0; }
         get protocol() { return ''; }

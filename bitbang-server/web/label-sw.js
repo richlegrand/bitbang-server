@@ -772,18 +772,37 @@ async function storeUIFile(cacheName, key, resp) {
 // one label.go sends: the parent, with this origin between. The rest of a
 // device's CSP stands.
 function reframe(headers) {
+    const unframed = (policy) => String(policy).split(';').map(d => d.trim())
+        .filter(d => d && !/^frame-ancestors\b/i.test(d)).join('; ');
     for (const k of Object.keys(headers)) {
         const kl = k.toLowerCase();
         if (kl === 'x-frame-options') {
             delete headers[k];
-        } else if (kl === 'content-security-policy' && typeof headers[k] === 'string') {
-            const kept = headers[k].split(';').map(d => d.trim())
-                .filter(d => d && !/^frame-ancestors\b/i.test(d));
-            if (kept.length) headers[k] = kept.join('; ');
+        } else if (kl === 'content-security-policy') {
+            // One policy, or several as an array: each loses its own.
+            const kept = [].concat(headers[k]).map(unframed).filter(Boolean);
+            if (kept.length) headers[k] = kept.length === 1 ? kept[0] : kept;
             else delete headers[k];
         }
     }
     return [`frame-ancestors 'self' ${PARENT_HOST}`];
+}
+
+// The key `name` goes by in a device's headers, matched without case, or
+// undefined. A device may send any case; HTTP doesn't care.
+function headerKey(headers, name) {
+    if (!headers) return undefined;
+    const lower = name.toLowerCase();
+    return Object.keys(headers).find(k => k.toLowerCase() === lower);
+}
+
+// A header's value as one string. A repeated header comes as an array of its
+// values, which HTTP joins with commas.
+function headerValue(headers, name) {
+    const key = headerKey(headers, name);
+    if (key === undefined) return '';
+    const v = headers[key];
+    return Array.isArray(v) ? v.join(', ') : String(v ?? '');
 }
 
 /**
@@ -872,9 +891,8 @@ async function proxyToDevice(event, picked = null) {
                 // tags in front of it. The CLI's file browser hands its
                 // downloads to the browser this way, and other devices' apps
                 // can do the same.
-                const ct = headers?.['Content-Type'] || headers?.['content-type'] || '';
-                const disposition = headers?.['Content-Disposition']
-                    || headers?.['content-disposition'] || '';
+                const ct = headerValue(headers, 'content-type');
+                const disposition = headerValue(headers, 'content-disposition');
                 const isAttachment = /^\s*attachment\b/i.test(disposition);
                 const isNav = !isAttachment && request.mode === 'navigate';
                 const preamble = ct.includes('text/html') && isNav ? pagePreamble() : null;
@@ -1014,8 +1032,12 @@ async function sendBody(request, bufferedBody, port, upload) {
 
 // A response's Set-Cookie: into the jar, and to the pages' document.cookie
 // mirrors. Takes Set-Cookie off `headers`, since a page can't see it anyway.
+// A device sends repeated Set-Cookies as an array of strings, one each.
 function keepSetCookies(event, headers) {
-    const setCookie = headers?.['Set-Cookie'] || headers?.['set-cookie'];
+    const key = headerKey(headers, 'set-cookie');
+    if (key === undefined) return;
+    const setCookie = headers[key];
+    delete headers[key];
     if (!setCookie) return;
     // keepAlive: the jar write is async and the SW can be terminated the
     // moment this response is done streaming.
@@ -1059,8 +1081,6 @@ function keepSetCookies(event, headers) {
     const bc = new BroadcastChannel('bitbang-cookies');
     bc.postMessage({ jarKey: JAR_KEY, cookies: mirrorStrings() });
     bc.close();
-    delete headers['Set-Cookie'];
-    delete headers['set-cookie'];
 }
 
 // What goes in front of a device page: the jar's cookies, for device-shim.js
@@ -1099,9 +1119,9 @@ function pagePreamble() {
 // passes as before.
 function takeContentEncoding(headers) {
     if (!headers || typeof DecompressionStream !== 'function') return null;
-    const key = Object.keys(headers).find(k => k.toLowerCase() === 'content-encoding');
-    if (!key) return null;
-    const encoding = String(headers[key]).trim().toLowerCase();
+    const key = headerKey(headers, 'content-encoding');
+    if (key === undefined) return null;
+    const encoding = headerValue(headers, key).trim().toLowerCase();
     if (encoding !== 'gzip' && encoding !== 'deflate') return null;
     delete headers[key];
     for (const k of Object.keys(headers)) {
@@ -1136,7 +1156,7 @@ function deviceResponseHeaders(headers, isNav) {
     // CORS headers for fonts with crossorigin attributes. Only this origin's
     // own pages ever see a response from here (a request is handled by the
     // requesting page's worker), so this opens nothing to other sites.
-    if (!headers['access-control-allow-origin']) {
+    if (headerKey(headers, 'access-control-allow-origin') === undefined) {
         headers['access-control-allow-origin'] = '*';
     }
 
@@ -1145,7 +1165,10 @@ function deviceResponseHeaders(headers, isNav) {
     const ours = reframe(headers);
     const out = new Headers();
     for (const [k, v] of Object.entries(headers)) {
-        try { out.set(k, Array.isArray(v) ? v.join(', ') : String(v)); } catch (e) { /* forbidden or malformed */ }
+        // A repeated header, as an array, goes in once per value.
+        for (const one of [].concat(v)) {
+            try { out.append(k, String(one)); } catch (e) { /* forbidden or malformed */ }
+        }
     }
     for (const csp of ours) out.append('Content-Security-Policy', csp);
     // A document of this origin names it in the referrer of the navigations
