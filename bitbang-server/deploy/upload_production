@@ -78,6 +78,12 @@ if [ -f "${SITE_DIR}/front/production.html" ]; then
     echo "Front page from ${SITE_DIR}/front/production.html"
     cp "${SITE_DIR}/front/production.html" "${STAGE}/front.html"
     FRONT=(-C "${STAGE}" front.html)
+    # Its pictures and video, served at /front/ (media only; see
+    # handler.MediaFiles).
+    if [ -d "${SITE_DIR}/front/media" ]; then
+        cp -r "${SITE_DIR}/front/media" "${STAGE}/front"
+        FRONT+=(-C "${STAGE}" front)
+    fi
 else
     echo "No ${SITE_DIR}/front/production.html; the front page is left as it was."
 fi
@@ -104,6 +110,7 @@ ssh "${SERVER_SSH}" -i "${SERVER_SSH_KEY}" "
     rm -rf web
     # The same for the installer's page, when this deploy carries one.
     if tar tzf ${TARFILE} | grep -q '^setup/'; then rm -rf setup; fi
+    if tar tzf ${TARFILE} | grep -q '^front/'; then rm -rf front; fi
     tar xvfz ${TARFILE}
 
     # Move runtime env and service file to the locations systemd expects.

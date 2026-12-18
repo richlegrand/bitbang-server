@@ -2,6 +2,7 @@ package handler
 
 import (
 	"net/http"
+	"path"
 	"strings"
 )
 
@@ -38,6 +39,36 @@ func Files(prefix, dir string, cacheControl func(path string) string) http.Handl
 		http.ServeContent(w, r, st.Name(), st.ModTime(), f)
 	}))
 }
+
+// MediaFiles is Files for a tree of pictures and video, such as the front
+// page's (/front/). Its files are served from bitba.ng's own origin, beside
+// the page that holds access codes, so only image and video types are
+// served, never HTML, script or SVG (which can carry script when opened on
+// its own), with nosniff and a sandboxing CSP in case a browser treats a
+// file as something else.
+func MediaFiles(prefix, dir string, cacheControl func(path string) string) http.Handler {
+	files := Files(prefix, dir, cacheControl)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !mediaTypes[strings.ToLower(path.Ext(r.URL.Path))] {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
+		files.ServeHTTP(w, r)
+	})
+}
+
+// mediaTypes are the extensions MediaFiles serves.
+var mediaTypes = map[string]bool{
+	".webp": true, ".png": true, ".jpg": true, ".jpeg": true, ".gif": true,
+	".avif": true, ".ico": true, ".mp4": true, ".webm": true,
+}
+
+// MediaCache is the front page's media: revalidated on every load, so a new
+// file under the same name reaches the next visitor, and answered 304 when
+// nothing changed.
+func MediaCache(string) string { return "no-cache" }
 
 // SetupCache is the installer page's: revalidated on every load, so a deploy
 // reaches the next visitor, but answered 304 when nothing changed.

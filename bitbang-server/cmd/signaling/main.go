@@ -41,6 +41,9 @@
 //	                     the div is missing). Empty (default) = bare
 //	                     pair-entry page. File is re-read on every
 //	                     request — no restart needed after edits.
+//	FRONT_DIR            The front page's pictures and video, served at
+//	                     /front/ (default ./front). Image and video
+//	                     types only.
 //
 // Plugins are the directories under STATIC_DIR/plugins. Those with Go code are
 // linked in through plugins_gen.go, which this regenerates; run it after
@@ -224,6 +227,11 @@ func main() {
 	mux.Handle("GET /setup", http.RedirectHandler("/setup/", http.StatusMovedPermanently))
 	mux.Handle("GET /firmware/", handler.Files("/firmware", cfg.FirmwareDir, handler.FirmwareCache))
 
+	// The front page's pictures and video, put in FRONT_DIR by the deploy
+	// from the site's repository like the installer's page. Media only:
+	// these share an origin with the page that holds access codes.
+	mux.Handle("GET /front/", handler.MediaFiles("/front", cfg.FrontDir, handler.MediaCache))
+
 	mux.Handle("/", handler.Static(stamps, cfg.FrontPagePath, plugins))
 
 	// A device origin, <label>.<this host>, gets only its start page and the
@@ -326,6 +334,10 @@ type config struct {
 	// installer writes, uploaded separately and never replaced by a deploy.
 	SetupDir    string
 	FirmwareDir string
+
+	// FrontDir is served at /front/, media only: the front page's pictures
+	// and video, copied in by the deploy scripts from the site's repository.
+	FrontDir string
 }
 
 func loadConfig() config {
@@ -350,6 +362,7 @@ func loadConfig() config {
 		FrontPagePath:       os.Getenv("FRONT_PAGE_PATH"),
 		SetupDir:            envOr("SETUP_DIR", "./setup"),
 		FirmwareDir:         envOr("FIRMWARE_DIR", "./firmware"),
+		FrontDir:            envOr("FRONT_DIR", "./front"),
 	}
 }
 
