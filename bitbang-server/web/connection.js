@@ -2251,10 +2251,16 @@ class ContentFrame {
         iframe.sandbox = FRAME_SANDBOX;
         iframe.allow = FRAME_ALLOW;
         iframe.scrolling = 'yes';
+        // Light, though this page is dark: a framed document's
+        // prefers-color-scheme follows this element's color-scheme, and a
+        // response the browser draws itself (Chrome's JSON viewer, plain
+        // text) would take dark's white text onto the white background.
+        // Device pages that set their own colors are unaffected.
         iframe.style.cssText = `
             position: fixed; top: 0; left: 0;
             width: 100%; height: 100%;
             border: none; z-index: 1; background: #fff;
+            color-scheme: light;
         `;
         iframe.onload = () => this.onLoad();
         // The device's own path: this origin is the device's, so nothing is
