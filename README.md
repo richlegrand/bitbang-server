@@ -56,7 +56,7 @@ To attach a real device, note that the browser picks `ws://` or `wss://` from th
 
 ```bash
 socat OPENSSL-LISTEN:8443,cert=combined.pem,verify=0,reuseaddr,fork TCP:127.0.0.1:8082 &
-bitbang serve shell --server localhost:8443
+bitbang serve shell -server localhost:8443
 ```
 
 Browsers can keep using the plain `http://localhost:8082/<UID>#<code>` address -- `localhost` is a secure context, so WebRTC works without a certificate.
@@ -85,13 +85,13 @@ All configuration is environment variables. Everything has a working default exc
 | `FRONT_PAGE_PATH` | -- | HTML snippet spliced into the entry page at `<!-- FRONT_PAGE -->` |
 | `SETUP_DIR` | `./setup` | Served at `/setup/`: the web installer's page |
 | `FIRMWARE_DIR` | `./firmware` | Served at `/firmware/`: the images the installer flashes |
+| `FRONT_DIR` | `./front` | Served at `/front/`: the front page's pictures and video, media types only |
 
 Templates with commentary live in `deploy/production.env.example` and `deploy/test.env.example`.
 
 **`FRONT_PAGE_PATH`** lets an operator brand the landing page without forking. The snippet should contain `<div id="bb-pair-input"></div>`, where the pair-code input renders (it appends to the end if the div is absent). The file is re-read on every request -- edit and reload, no restart.
 
 **`INSTALL_URL`** backs `curl -sSfL <host>/install | sh`. It's config rather than a baked-in constant so each operator points it at the install script for the binary *they* ship. Left unset, the route 404s.
-
 
 ## TURN (coturn)
 
@@ -148,7 +148,7 @@ cd bitbang-server
 ./deploy/upload_production      # or ./deploy/upload_test
 ```
 
-The script cross-compiles for `linux/amd64` with `CGO_ENABLED=0`, tars the binary plus `bitbang-metrics-dump`, the env file, the front-page snippet, the unit file and `web/`, scps it, extracts it, moves `production.env` into place as `.env`, restarts the service, and prints `/status` from the remote so you can confirm the new version is live.
+The script cross-compiles for `linux/amd64` with `CGO_ENABLED=0`, tars the binary plus `bitbang-metrics-dump`, the env file, the front-page snippet and its media, the web installer's page (from the bitbang-installer checkout beside this repo), the unit file and `web/`, scps it, extracts it, moves `production.env` into place as `.env`, restarts the service, and prints `/status` from the remote so you can confirm the new version is live.
 
 Rolling back means redeploying a previous commit -- there's no built-in versioned artifact store.
 
@@ -184,7 +184,7 @@ The handler and pairing suites exercise the 3-second lookup delay and full pair 
 
 `web_test/` runs the browser runtime's own scripts under Node (22 or later), with stand-ins for the browser globals they reach (`web_test/load.js`): the data channel's framing and SWSP v4 credit, proxied requests and uploads, WebSockets, and the label worker's request and response bodies.
 
-Protocol constants (`ProtocolVersion`, `MinProtocolVersion`) live in `internal/wire`. UIDs are the first 32 hex characters of `SHA256(public_key_DER)`, and the server verifies device signatures across **RSA ≥2048, ECDSA P-256, and Ed25519** -- see `internal/identity`.
+Protocol constants (`ProtocolVersion`, `MinProtocolVersion`) live in `internal/wire`. UIDs are the first 128 bits of `SHA256(public_key_DER)`, base64url-encoded without padding (22 characters), and the server verifies device signatures across **RSA ≥2048, ECDSA P-256, and Ed25519** -- see `internal/identity`.
 
 ## License
 
