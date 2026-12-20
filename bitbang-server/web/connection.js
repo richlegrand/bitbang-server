@@ -2931,6 +2931,19 @@ class BitBangConnection {
         if (this.debug) this._print(msg);
     }
 
+    // The device refused the answer: a wrong access code, or a share link its
+    // owner switched off. Final, so the peer connection goes first: left
+    // open, its ICE would fail later and print "Peer connection failed" over
+    // the real reason. During a reconnect the page is already up, so the
+    // reload screen says it; on a first connect the status line does.
+    _refusedAfterAnswer(code) {
+        this._clearReassureTimer();
+        try { if (this.pc) this.pc.close(); } catch (e) { /* already closed */ }
+        const text = this.userErrorMessage(code);
+        if (this.reconnector.active || this._wasConnected) this.showReloadScreen(text);
+        else this._printError(text);
+    }
+
     // Same, marked as an error, with the status area made visible. Was
     // showErrorScreen, beside showReloadScreen -- which does replace the page.
     // This only writes a line.
@@ -3124,6 +3137,11 @@ class BitBangConnection {
         return new Promise((resolve, reject) => {
             const ws = new WebSocket(this.signalingURL());
             this.ws = ws;
+            // Resolved once the offer is answered. The device checks the
+            // answer's access code after that, so its refusal (bad_code,
+            // share_off) arrives once this promise is settled, where reject()
+            // would drop it; `answered` says to handle it directly instead.
+            let answered = false;
 
             const offerTimeout = setTimeout(() => {
                 reject(new Error('offer_timeout'));
@@ -3170,18 +3188,19 @@ class BitBangConnection {
                         reject(e);
                         return;
                     }
+                    answered = true;
                     resolve();
                 } else if (msg.type === 'candidate') {
                     this.handleRemoteCandidate(msg.candidate);
                 } else if (msg.type === 'error') {
                     clearTimeout(offerTimeout);
-                    // reject() is a no-op once the connect promise has
-                    // resolved, but harmless then. The code rides along for
-                    // userErrorMessage; a device refusing (device_busy) sends
-                    // a message only.
+                    // The code rides along for userErrorMessage; a device
+                    // refusing (device_busy, bad_code, share_off) sends a
+                    // message only.
                     const err = new Error(msg.message);
                     err.code = msg.code || msg.message;
-                    reject(err);
+                    if (answered) this._refusedAfterAnswer(err.code);
+                    else reject(err);
                 }
             };
 
