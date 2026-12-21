@@ -792,6 +792,11 @@ function relayCandidate({ local, remote }) {
 // What the reload screen says when a relayed session's credential runs out.
 const RELAY_ENDED_TEXT = 'Relay session ended. Reload to continue.';
 
+// The server's relay was at capacity for this connection (turn_unavailable).
+// Said only when that's why it didn't connect: when the connection fails, or
+// at once when it may only use the relay.
+const RELAY_FULL_FAILED_TEXT = 'Couldn\'t connect directly, and the relay is busy. Try again in a few minutes.';
+
 // Whether the session is on a TURN relay, kept current for the life of the
 // connection, and what happens as a relay's credential runs out: the title
 // warns, a visible page renews, a hidden one ends at the expiry and hands its
@@ -3256,14 +3261,11 @@ class BitBangConnection {
         this.streamNameMap = msg.streams || {};
         this.deviceName = msg.device_name || null;
         this._turnUnavailable = !!msg.turn_unavailable;
-        // Surface "at capacity" immediately on receipt, not after connect:
-        // with !relay + capacity gating the connection may never establish
-        // (no TURN server in iceServers + relay-only policy = no candidates),
-        // so _onFirstConnected won't ever fire and the user would otherwise
-        // get no feedback at all.
-        if (this._turnUnavailable && !this._transportReady) {
-            this._print('Relay server (TURN) is at capacity. Connection may fail — please try again later.');
-        }
+        // Nothing is said yet when the relay is full: most connections go
+        // direct and never need it, so a warning here would only worry them.
+        // It's said if the connection then fails (or at once, below, when
+        // the connection may only use the relay).
+        if (this._turnUnavailable && this.debug) console.log('[Connection] relay full for this session');
         // A renewal is a reconnect the session did not need yet. Relay-only
         // with the relay full, this attempt cannot connect and neither can
         // the next few minutes of retries, so end now with the message the
@@ -3271,6 +3273,15 @@ class BitBangConnection {
         if (this.reconnector.renewing && this._turnUnavailable && this.ice.forceRelay) {
             console.warn('[Connection] relay full at renewal; ending session');
             this.showReloadScreen(RELAY_ENDED_TEXT);
+            return;
+        }
+        // Relay-only (!relay) with no relay granted has no candidates at all:
+        // ICE never fails, it just never starts, and the page would wait on
+        // "Negotiating" for good. It can't connect, so say why and stop.
+        if (this._turnUnavailable && this.ice.forceRelay) {
+            console.warn('[Connection] relay-only, and the relay is full; not connecting');
+            if (this._transportReady) this.showReloadScreen(RELAY_FULL_FAILED_TEXT);
+            else this._printError(RELAY_FULL_FAILED_TEXT);
             return;
         }
         this.relay.setCredential(msg.ice_servers, msg.turn_renew);
@@ -3375,7 +3386,9 @@ class BitBangConnection {
                     // than surfacing a terminal error screen.
                     this.reconnector.fail(new Error('pc_failed'));
                 } else {
-                    this._printError('Peer connection failed');
+                    // Without a relay to fall back on, a network that needs one
+                    // fails here: say that, rather than the generic failure.
+                    this._printError(this._turnUnavailable ? RELAY_FULL_FAILED_TEXT : 'Peer connection failed');
                 }
             }
         };
@@ -3535,8 +3548,8 @@ class BitBangConnection {
     // populated. We use this to:
     //   (a) arm the relay's end timers if the session is relayed;
     //   (b) on the first connection, say "TURN relay in use" if a relay pair
-    //       has any byte traffic, and arm the 2-second hold so that line (or
-    //       handleOffer's turn_unavailable one) is readable.
+    //       has any byte traffic, and arm the 2-second hold so that line is
+    //       readable.
     async _onFirstConnected(pc) {
         const relayed = await this.relay.check(pc);
         // Arm the TTL-based end triggers if we're on a relay path (and the
@@ -3547,10 +3560,6 @@ class BitBangConnection {
         if (this._transportReady) return;
         if (relayed) {
             this._print('Using temporary relay (TURN) — direct peer-to-peer was not possible.');
-            this._turnHoldPromise = new Promise(r => setTimeout(r, 2000));
-        } else if (this._turnUnavailable) {
-            // Banner was already set in handleOffer; just arm the hold so
-            // the visible message survives iframe handoff for ~2 s.
             this._turnHoldPromise = new Promise(r => setTimeout(r, 2000));
         }
     }
