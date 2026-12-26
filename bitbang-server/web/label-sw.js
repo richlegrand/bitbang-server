@@ -534,6 +534,14 @@ self.addEventListener('fetch', (event) => {
         return;
     }
 
+    // The values the shims read first, for the page that just loaded
+    // (pagePreamble). Answered here, never the device's.
+    if (url.pathname === PAGE_BOOT_PATH) {
+        event.respondWith(new Response(pageBootScript(), { headers: {
+            'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store' } }));
+        return;
+    }
+
     const file = url.pathname.match(UI_FILE);
     if (file && req.method === 'GET') {
         event.respondWith(deviceUIFile(event, file[1]));
@@ -877,9 +885,19 @@ async function readUnstreamableBody(request) {
 // The request's headers as the device gets them. The browser's Cookie header
 // (if any) is never this device's; the jar's cookies go instead, unless
 // !nocookiejar is set.
+//
+// Origin, which a worker can't see (a forbidden header, not in
+// request.headers), is put back where the browser would send it: on every
+// request but GET and HEAD. It is always this origin: a sandboxed frame has
+// an opaque one and no worker, so every request here comes from this
+// device's own pages. Apps' CSRF checks want it (the CLI's proxy turns it
+// into the target's own origin).
 async function deviceRequestHeaders(request, devicePath) {
     const headers = Object.fromEntries(request.headers);
     delete headers['cookie'];
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
+        headers['origin'] = self.location.origin;
+    }
     if (!config.noCookieJar) {
         await cookieJarReady;
         const cookies = getCookieHeader(devicePath);
@@ -1023,6 +1041,10 @@ function keepSetCookies(event, headers) {
 // where the browser won't keep cookies in this frame the shim keeps the
 // mirror itself, and only it knows which), then the two shims.
 //
+// All three are scripts of this origin, none inline, so a page whose CSP
+// allows only 'self' scripts (no 'unsafe-inline') still runs them: the
+// cookies come from PAGE_BOOT_PATH, which this worker answers itself.
+//
 // These two and no more, because these two are the only ones that have to
 // precede the page's own script: they replace XMLHttpRequest, popups and
 // window.WebSocket, which page code may call on its first line.
@@ -1033,13 +1055,19 @@ function keepSetCookies(event, headers) {
 // delivery. What it cost was 15 KB on every device page including the ones
 // with no stream element at all, and a second story for how the library gets
 // into a page, when settings-panel.js already had the first one.
-function pagePreamble() {
+const PAGE_BOOT_PATH = ASSET_PREFIX + 'page-boot.js';
+
+function pageBootScript() {
     const cookieSync = config.noCookieJar ? [] : mirrorStrings();
+    return `window.__bbDebug=${!!config.debug};window.__bbCookies=${jsonForScript(cookieSync)};`;
+}
+
+function pagePreamble() {
     const eruda = config.debug
         ? '<script src="https://cdn.jsdelivr.net/npm/eruda@3.4.3/eruda.js" integrity="sha384-weDBY9jeIj4NqaiZF9f6PMAMMY4lIu+0CAI+TjBIE73RctCQOxDoEHltYnstRszI" crossorigin="anonymous" onload="eruda.init();eruda.position({x:innerWidth-60,y:innerHeight-60})"></script>'
         : '';
     return '<!DOCTYPE html>'
-        + `<script>window.__bbDebug=${!!config.debug};window.__bbCookies=${jsonForScript(cookieSync)};</script>`
+        + `<script src="${PAGE_BOOT_PATH}"></script>`
         + eruda
         + '<script src="/__bitbang__/device-shim.js"></script>'
         + '<script src="/__bitbang__/ws-shim.js"></script>';
